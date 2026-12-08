@@ -907,7 +907,17 @@ export default function App() {
   const [filterStock15,    setFilterStock15]    = useState("");
   const [filterStockBio,   setFilterStockBio]   = useState(""); // "" | "bio" | "nonbio"
   const [mvtGroupesOuverts, setMvtGroupesOuverts] = useState([]);
-  const [anciensVinsOuverts, setAnciensVinsOuverts] = useState([]); // fûts dont la liste "Anciens vins" est dépliée // groupes de mouvements dépliés dans la liste
+  const [anciensVinsOuverts, setAnciensVinsOuverts] = useState([]);
+  // Archivage des dégustations par période + comparaison de deux sessions
+  const [showArchiveDeg,  setShowArchiveDeg]  = useState(false);
+  const [archDegDu,       setArchDegDu]       = useState(()=>(new Date().getFullYear()-1)+"-01-01");
+  const [archDegAu,       setArchDegAu]       = useState(()=>(new Date().getFullYear()-1)+"-12-31");
+  const [voirArchivesDeg, setVoirArchivesDeg] = useState(false);
+  const [showCompareDeg,  setShowCompareDeg]  = useState(false);
+  const [cmpSessA,        setCmpSessA]        = useState("");
+  const [cmpSessB,        setCmpSessB]        = useState("");
+  const [cmpTousFuts,     setCmpTousFuts]     = useState(false);
+  const [cmpTri,          setCmpTri]          = useState("delta"); // delta | fut | noteB // fûts dont la liste "Anciens vins" est dépliée // groupes de mouvements dépliés dans la liste
   const [groupByStock,     setGroupByStock]     = useState(["cuvee"]);
   const [filterTirageAnnee, setFilterTirageAnnee] = useState("");
   const [showTotauxDetail, setShowTotauxDetail] = useState(false);
@@ -3555,7 +3565,7 @@ export default function App() {
 
   const DegRow = ({d}) => (
     <div style={{borderBottom:"1px solid #d0c4a0",padding:"8px 0",display:"grid",gridTemplateColumns:"100px 70px 70px 70px 1fr 64px",gap:"8px",fontSize:"12px",alignItems:"center"}}>
-      <div style={{color:"#8B7355",fontWeight:600}}>{d.degustateur}</div>
+      <div style={{color:"#8B7355",fontWeight:600}}>{d.degustateur}{d.archivee&&<div style={{fontSize:"9px",color:"#9a8870",fontWeight:400}}>archivée</div>}</div>
       <div style={{color:d.boise>=2.5?"#c47800":"#6a5838"}}>{d.boise!=null?`B: ${d.boise}`:"-"}</div>
       <div style={{color:"#6a5838"}}>{d.longueur!=null?`L: ${d.longueur}`:"-"}</div>
       <div style={{fontWeight:600,color:d.noteG>=4?"#1a7a40":d.noteG>=3?"#8B7355":"#7a6840"}}>{d.noteG!=null?`${d.noteG}/5`:"-"}</div>
@@ -3669,10 +3679,65 @@ export default function App() {
   const hasFilter = filterDegFut||filterDegCuvee||filterDegFabric||filterDegVolMin||filterDegVolMax||filterDegNote;
   // Classement des dégustations : une ligne par VIN dégusté (fût + vin présent au moment de la note),
   // pour que les notes d'un ancien vin ne soient pas affichées sous le nom de la cuvée actuelle.
+  // Notes visibles sur la page Dégustation (les notes archivées sont masquées sauf si on demande à les voir)
+  const degVisibles = voirArchivesDeg ? degustations : degustations.filter(d=>!d.archivee);
+  const notesDansPeriode = (du, au) => degustations.filter(d=>{ const x=String(d.date||"").slice(0,10); return x && x>=du && x<=au; });
+  const telechargerCSV = (nom, lignes) => {
+    const csv = "\ufeff"+lignes.map(l=>l.map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(";")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+    const a = document.createElement("a"); a.href=url; a.download=nom; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),3000);
+  };
+  const csvNotes = (liste) => [["fut_id","vin","session","date","degustateur","boise","longueur","note_g","commentaire"],
+    ...liste.map(d=>[d.futId, campagneDeNote(d)?.nom||"", d.session, d.date, d.degustateur, d.boise??"", d.longueur??"", d.noteG??"", d.commentaire||""])];
+  const archiverPeriodeDeg = (archiver) => {
+    if(!archDegDu || !archDegAu || archDegDu>archDegAu) return alert("Choisissez une période valide (du … au …).");
+    const liste = notesDansPeriode(archDegDu, archDegAu).filter(d=>archiver ? !d.archivee : d.archivee);
+    if(!liste.length) return alert(archiver ? "Aucune note à archiver sur cette période." : "Aucune note archivée sur cette période.");
+    const msg = archiver
+      ? `Archiver ${liste.length} note(s) de dégustation du ${fmt(archDegDu)} au ${fmt(archDegAu)} ?\n\nElles ne seront plus affichées sur la page Dégustation (ni dans le classement) mais restent dans la fiche de chaque fût. Un fichier CSV de ces notes va être téléchargé.`
+      : `Désarchiver ${liste.length} note(s) du ${fmt(archDegDu)} au ${fmt(archDegAu)} ?`;
+    if(!window.confirm(msg)) return;
+    if(archiver) telechargerCSV(`degustations_archivees_${archDegDu}_au_${archDegAu}.csv`, csvNotes(liste));
+    const ids = new Set(liste.map(d=>d.id));
+    const maj = liste.map(d=>archiver ? {...d, archivee:true, archiveeLe:new Date().toISOString().slice(0,10)} : {...d, archivee:false});
+    setDegustations(prev=>prev.map(d=>ids.has(d.id)?maj.find(x=>x.id===d.id):d));
+    maj.forEach(d=>saveDegustation(d));
+    setShowArchiveDeg(false);
+  };
+  // Comparaison de deux sessions : une ligne par vin (fût + campagne) dégusté
+  const comparaisonSessions = (()=>{
+    if(!cmpSessA || !cmpSessB) return null;
+    const moy = (arr) => { const v=arr.filter(x=>x!=null&&!isNaN(x)); return v.length?v.reduce((a,b)=>a+b,0)/v.length:null; };
+    const lignes = {};
+    degustations.filter(d=>d.session===cmpSessA||d.session===cmpSessB).forEach(d=>{
+      const c = campagneDeNote(d); const cle = `${d.futId}|${c?.cle||"?"}`;
+      const l = (lignes[cle] ||= {cle, futId:d.futId, vin:c?.nom||"Vin non identifié", mill:c?.mill||"", A:[], B:[]});
+      if(d.session===cmpSessA) l.A.push(d); if(d.session===cmpSessB) l.B.push(d);
+    });
+    let res = Object.values(lignes).map(l=>{
+      const r = {...l,
+        ngA:moy(l.A.map(d=>d.noteG)), ngB:moy(l.B.map(d=>d.noteG)),
+        bA:moy(l.A.map(d=>d.boise)),  bB:moy(l.B.map(d=>d.boise)),
+        lA:moy(l.A.map(d=>d.longueur)), lB:moy(l.B.map(d=>d.longueur))};
+      r.delta = (r.ngA!=null&&r.ngB!=null) ? r.ngB-r.ngA : null;
+      return r;
+    });
+    const communs = res.filter(r=>r.A.length&&r.B.length);
+    if(!cmpTousFuts) res = communs;
+    res.sort((a,b)=> cmpTri==="fut" ? String(a.futId).localeCompare(String(b.futId),"fr",{numeric:true})
+      : cmpTri==="noteB" ? (b.ngB??-9)-(a.ngB??-9) : (b.delta??-99)-(a.delta??-99));
+    const avgOf = (arr,k)=>moy(arr.map(r=>r[k]));
+    return {lignes:res, nbCommuns:communs.length,
+      moyA:avgOf(communs,"ngA"), moyB:avgOf(communs,"ngB"),
+      hausse:communs.filter(r=>r.delta>0.25).length, baisse:communs.filter(r=>r.delta<-0.25).length,
+      stable:communs.filter(r=>r.delta!=null&&Math.abs(r.delta)<=0.25).length};
+  })();
+
   const lignesDegustation = (()=>{
     const moy = (arr) => arr.length ? arr.reduce((a,b)=>a+b,0)/arr.length : null;
     const groupes = {};
-    degustations.forEach(d=>{
+    degVisibles.forEach(d=>{
       if(filterDegAnnee && (d.date?.slice(0,4)||"?")!==filterDegAnnee) return;
       if(filterDegSessionG && d.session!==filterDegSessionG) return;
       const t = tonneaux.find(x=>x.id===d.futId); if(!t) return;
@@ -5629,11 +5694,17 @@ export default function App() {
             {/* Colonne principale */}
             <div>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"14px"}}>
-                <div style={{fontSize:"13px",color:"#7a6840"}}>{degustations.length} notes · {[...new Set(degustations.map(d=>d.session))].length} sessions · {futsAvecNotes.length} fûts avec leur vin actuel dégusté</div>
+                <div style={{fontSize:"13px",color:"#7a6840"}}>{degVisibles.length} notes · {[...new Set(degVisibles.map(d=>d.session))].length} sessions · {futsAvecNotes.length} fûts avec leur vin actuel dégusté</div>
 
                 <div style={{display:"flex",gap:"8px"}}>
                   <button style={s.ghost} onClick={()=>setShowImport(true)}>
                     <i className="ti ti-file-import" style={{marginRight:"4px"}}/>Importer (CSV)
+                  </button>
+                  <button style={{...s.ghost,...(showCompareDeg?{borderColor:"#185FA5",color:"#185FA5"}:{})}} onClick={()=>{setShowCompareDeg(v=>!v);setShowArchiveDeg(false);}}>
+                    <i className="ti ti-arrows-left-right" style={{marginRight:"4px"}}/>Comparer deux sessions
+                  </button>
+                  <button style={{...s.ghost,...(showArchiveDeg?{borderColor:"#7a5200",color:"#7a5200"}:{})}} onClick={()=>{setShowArchiveDeg(v=>!v);setShowCompareDeg(false);}}>
+                    <i className="ti ti-archive" style={{marginRight:"4px"}}/>Archiver une période
                   </button>
                   <button style={s.ghost} onClick={()=>{setBulkDateForm({session:"",date:new Date().toISOString().slice(0,10)});setShowBulkDateForm(true);}}>
                     <i className="ti ti-calendar" style={{marginRight:"4px"}}/>Corriger une date de session
@@ -5644,16 +5715,129 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Archivage d'une période */}
+              {showArchiveDeg&&(()=>{
+                const nb = notesDansPeriode(archDegDu, archDegAu);
+                const nbNon = nb.filter(d=>!d.archivee).length, nbArch = nb.filter(d=>d.archivee).length;
+                return (
+                  <div style={{...s.card,marginBottom:"14px",borderLeft:"3px solid #b8860b"}}>
+                    <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50",marginBottom:"4px"}}>Archiver les dégustations d'une période</div>
+                    <div style={{fontSize:"11px",color:"#9a8870",marginBottom:"10px"}}>Les notes archivées disparaissent de cette page (classement, onglets, statistiques) mais restent dans la fiche de chaque fût. Un fichier CSV est téléchargé au moment de l'archivage.</div>
+                    <div style={{display:"flex",gap:"10px",alignItems:"flex-end",flexWrap:"wrap"}}>
+                      <div><div style={s.lbl}>Du</div><input type="date" style={{...s.inp,width:"150px"}} value={archDegDu} onChange={e=>setArchDegDu(e.target.value)}/></div>
+                      <div><div style={s.lbl}>Au</div><input type="date" style={{...s.inp,width:"150px"}} value={archDegAu} onChange={e=>setArchDegAu(e.target.value)}/></div>
+                      <div style={{display:"flex",flexDirection:"column",gap:"4px"}}>
+                        {[0,1,2].map(k=>{ const a=new Date().getFullYear()-1-k; return (
+                          <button key={a} type="button" style={{...s.ghostSm,fontSize:"10px"}} onClick={()=>{setArchDegDu(a+"-01-01");setArchDegAu(a+"-12-31");}}>Année {a}</button>
+                        ); })}
+                      </div>
+                      <div style={{fontSize:"12px",color:"#2C3E50",paddingBottom:"8px"}}>
+                        <b>{nbNon}</b> note(s) à archiver{nbArch?` · ${nbArch} déjà archivée(s)`:""}
+                        {nb.length>0&&<div style={{fontSize:"10px",color:"#9a8870"}}>sessions : {[...new Set(nb.map(d=>d.session))].join(", ")}</div>}
+                      </div>
+                      <div style={{marginLeft:"auto",display:"flex",gap:"6px"}}>
+                        {nbArch>0&&<button type="button" style={s.ghostSm} onClick={()=>archiverPeriodeDeg(false)}>Désarchiver la période</button>}
+                        <button type="button" style={{...s.btn,opacity:nbNon?1:0.5}} disabled={!nbNon} onClick={()=>archiverPeriodeDeg(true)}>Archiver {nbNon} note(s)</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+              {degustations.some(d=>d.archivee)&&(
+                <label style={{display:"inline-flex",alignItems:"center",gap:"6px",fontSize:"11px",color:"#7a6840",marginBottom:"10px",cursor:"pointer"}}>
+                  <input type="checkbox" checked={voirArchivesDeg} onChange={e=>setVoirArchivesDeg(e.target.checked)}/>
+                  Afficher aussi les notes archivées ({degustations.filter(d=>d.archivee).length})
+                </label>
+              )}
+
+              {/* Comparaison de deux sessions */}
+              {showCompareDeg&&(()=>{
+                const sessionsTri = [...new Set(degustations.map(d=>d.session).filter(Boolean))]
+                  .map(sn=>({sn, date:degustations.filter(d=>d.session===sn).map(d=>d.date||"").sort()[0]||"", n:degustations.filter(d=>d.session===sn).length}))
+                  .sort((a,b)=>b.date.localeCompare(a.date));
+                const cmp = comparaisonSessions;
+                const f2 = (v)=>v!=null?v.toFixed(2):"-";
+                const fleche = (dv)=> dv==null?"":dv>0.25?"▲":dv<-0.25?"▼":"=";
+                const coulD = (dv)=> dv==null?"#9a8870":dv>0.25?"#1a7a40":dv<-0.25?"#cc2222":"#8B7355";
+                return (
+                  <div style={{...s.card,marginBottom:"14px",borderLeft:"3px solid #185FA5"}}>
+                    <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50",marginBottom:"10px"}}>Comparer deux sessions de dégustation</div>
+                    <div style={{display:"flex",gap:"10px",alignItems:"flex-end",flexWrap:"wrap",marginBottom:"10px"}}>
+                      <div><div style={s.lbl}>Session A (avant)</div>
+                        <select style={{...s.sel,minWidth:"200px"}} value={cmpSessA} onChange={e=>setCmpSessA(e.target.value)}>
+                          <option value="">Choisir…</option>
+                          {sessionsTri.map(x=><option key={x.sn} value={x.sn}>{x.sn} ({fmt(x.date)} · {x.n} notes)</option>)}
+                        </select></div>
+                      <div style={{paddingBottom:"8px",color:"#9a8870"}}>→</div>
+                      <div><div style={s.lbl}>Session B (après)</div>
+                        <select style={{...s.sel,minWidth:"200px"}} value={cmpSessB} onChange={e=>setCmpSessB(e.target.value)}>
+                          <option value="">Choisir…</option>
+                          {sessionsTri.map(x=><option key={x.sn} value={x.sn}>{x.sn} ({fmt(x.date)} · {x.n} notes)</option>)}
+                        </select></div>
+                      <div><div style={s.lbl}>Trier par</div>
+                        <select style={s.sel} value={cmpTri} onChange={e=>setCmpTri(e.target.value)}>
+                          <option value="delta">Évolution (plus forte hausse d'abord)</option>
+                          <option value="noteB">Note de la session B</option>
+                          <option value="fut">N° de fût</option>
+                        </select></div>
+                      <label style={{display:"flex",alignItems:"center",gap:"5px",fontSize:"11px",color:"#7a6840",paddingBottom:"8px",cursor:"pointer"}}>
+                        <input type="checkbox" checked={cmpTousFuts} onChange={e=>setCmpTousFuts(e.target.checked)}/> inclure les vins dégustés dans une seule session
+                      </label>
+                    </div>
+                    {!cmp ? <div style={{fontSize:"12px",color:"#9a8870",fontStyle:"italic"}}>Choisissez les deux sessions à comparer.</div> : (<>
+                      <div style={{display:"flex",gap:"10px",flexWrap:"wrap",marginBottom:"10px"}}>
+                        {[["Vins dégustés aux 2 sessions",cmp.nbCommuns,"#2C3E50"],["Moyenne A",f2(cmp.moyA),"#6a5838"],["Moyenne B",f2(cmp.moyB),"#6a5838"],
+                          ["En hausse ▲",cmp.hausse,"#1a7a40"],["Stables =",cmp.stable,"#8B7355"],["En baisse ▼",cmp.baisse,"#cc2222"]].map(([l,v,c])=>(
+                          <div key={l} style={{background:"#F0EDE8",borderRadius:"6px",padding:"6px 12px"}}>
+                            <div style={{fontSize:"9px",color:"#8a7248",textTransform:"uppercase",letterSpacing:"0.05em"}}>{l}</div>
+                            <div style={{fontSize:"17px",fontWeight:700,color:c,fontFamily:"monospace"}}>{v}</div>
+                          </div>
+                        ))}
+                        <button type="button" style={{...s.ghostSm,marginLeft:"auto",alignSelf:"center"}} onClick={()=>telechargerCSV(`comparaison_${cmpSessA}_${cmpSessB}.csv`.replace(/[^a-zA-Z0-9._-]+/g,"_"),
+                          [["fut_id","vin","millesime","note_g_A","note_g_B","evolution","boise_A","boise_B","longueur_A","longueur_B","nb_notes_A","nb_notes_B"],
+                           ...cmp.lignes.map(r=>[r.futId,r.vin,r.mill,f2(r.ngA),f2(r.ngB),r.delta!=null?r.delta.toFixed(2):"",f2(r.bA),f2(r.bB),f2(r.lA),f2(r.lB),r.A.length,r.B.length])])}>
+                          Exporter (CSV)
+                        </button>
+                      </div>
+                      <div style={{overflowX:"auto"}}>
+                        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                          <thead><tr style={{borderBottom:"2px solid #d4c4a0",background:"#F0EDE8"}}>
+                            {["N° Fût","Vin","Note G A","Note G B","Évolution","Boisé A → B","Longueur A → B","Nb notes A / B"].map(h=>(
+                              <th key={h} style={{textAlign:"left",padding:"7px 9px",fontSize:"10px",letterSpacing:"0.06em",textTransform:"uppercase",color:"#8a7248",fontWeight:600}}>{h}</th>))}
+                          </tr></thead>
+                          <tbody>
+                            {cmp.lignes.map((r,i)=>(
+                              <tr key={r.cle} style={{borderBottom:"1px solid #e8dcc6",background:i%2?"#F8F6F2":"transparent",cursor:"pointer"}} onClick={()=>{setSelectedFut(r.futId);setView("fiche");setFicheTab("degustations");}}>
+                                <td style={{padding:"7px 9px",color:"#8B7355",fontWeight:700,fontFamily:"monospace"}}>{r.futId}</td>
+                                <td style={{padding:"7px 9px",color:"#1a1205",maxWidth:"220px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={r.vin}>{r.vin}{r.mill&&!r.vin.includes(r.mill)?` · ${r.mill}`:""}</td>
+                                <td style={{padding:"7px 9px",fontFamily:"monospace"}}>{f2(r.ngA)}</td>
+                                <td style={{padding:"7px 9px",fontFamily:"monospace",fontWeight:700}}>{f2(r.ngB)}</td>
+                                <td style={{padding:"7px 9px",fontFamily:"monospace",fontWeight:700,color:coulD(r.delta)}}>{r.delta!=null?`${fleche(r.delta)} ${r.delta>0?"+":""}${r.delta.toFixed(2)}`:"-"}</td>
+                                <td style={{padding:"7px 9px",fontFamily:"monospace",color:"#6a5838"}}>{f2(r.bA)} → {f2(r.bB)}</td>
+                                <td style={{padding:"7px 9px",fontFamily:"monospace",color:"#6a5838"}}>{f2(r.lA)} → {f2(r.lB)}</td>
+                                <td style={{padding:"7px 9px",color:"#7a6840"}}>{r.A.length} / {r.B.length}</td>
+                              </tr>
+                            ))}
+                            {cmp.lignes.length===0&&<tr><td colSpan={8} style={{padding:"16px",textAlign:"center",color:"#9a8870"}}>Aucun vin dégusté lors des deux sessions{cmpSessA===cmpSessB?" (même session choisie deux fois)":""}.</td></tr>}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div style={{fontSize:"10px",color:"#9a8870",marginTop:"6px"}}>Un même fût n'est comparé que s'il contenait le même vin aux deux sessions. Évolution : ▲ plus de +0,25 · ▼ moins de −0,25 · = stable.</div>
+                    </>)}
+                  </div>
+                );
+              })()}
+
               {/* Onglets campagne */}
               {(()=>{
-                const allYearsG = [...new Set(degustations.map(d=>d.date?.slice(0,4)||"?"))].sort().reverse();
-                const allSessionsG = [...new Set(degustations.filter(d=>d.date?.slice(0,4)===filterDegAnnee).map(d=>d.session))].sort().reverse();
+                const allYearsG = [...new Set(degVisibles.map(d=>d.date?.slice(0,4)||"?"))].sort().reverse();
+                const allSessionsG = [...new Set(degVisibles.filter(d=>d.date?.slice(0,4)===filterDegAnnee).map(d=>d.session))].sort().reverse();
                 return (
                   <div>
                     <div style={{display:"flex",gap:"0",marginBottom:"8px",borderBottom:"1px solid #d4c4a0",flexWrap:"wrap"}}>
                       {allYearsG.map(y=>(
                         <button key={y} onClick={()=>{setFilterDegAnnee(y);setFilterDegSessionG("");}} style={{padding:"6px 14px",border:"none",borderBottom:filterDegAnnee===y?"2px solid #b8860b":"2px solid transparent",background:"transparent",color:filterDegAnnee===y?"#2C3E50":"#9a8870",fontWeight:filterDegAnnee===y?500:400,fontSize:"13px",cursor:"pointer",fontFamily:"Georgia,serif"}}>
-                          {y} <span style={{fontSize:"10px",color:"#9a8870"}}>({degustations.filter(d=>d.date?.slice(0,4)===y).length})</span>
+                          {y} <span style={{fontSize:"10px",color:"#9a8870"}}>({degVisibles.filter(d=>d.date?.slice(0,4)===y).length})</span>
                         </button>
                       ))}
                     </div>
@@ -5663,7 +5847,7 @@ export default function App() {
                       </button>
                       {allSessionsG.map(s=>(
                         <button key={s} onClick={()=>setFilterDegSessionG(s)} style={{padding:"4px 10px",border:"none",borderBottom:filterDegSessionG===s?"2px solid #b8860b":"2px solid transparent",background:"transparent",color:filterDegSessionG===s?"#2C3E50":"#9a8870",fontSize:"11px",cursor:"pointer"}}>
-                          {s} ({degustations.filter(d=>d.date?.slice(0,4)===filterDegAnnee&&d.session===s).length})
+                          {s} ({degVisibles.filter(d=>d.date?.slice(0,4)===filterDegAnnee&&d.session===s).length})
                         </button>
                       ))}
                     </div>}
