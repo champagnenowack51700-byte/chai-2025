@@ -3659,6 +3659,48 @@ export default function App() {
     return true;
   });
   const hasFilter = filterDegFut||filterDegCuvee||filterDegFabric||filterDegVolMin||filterDegVolMax||filterDegNote;
+  // Classement des dégustations : une ligne par VIN dégusté (fût + vin présent au moment de la note),
+  // pour que les notes d'un ancien vin ne soient pas affichées sous le nom de la cuvée actuelle.
+  const lignesDegustation = (()=>{
+    const moy = (arr) => arr.length ? arr.reduce((a,b)=>a+b,0)/arr.length : null;
+    const groupes = {};
+    degustations.forEach(d=>{
+      if(filterDegAnnee && (d.date?.slice(0,4)||"?")!==filterDegAnnee) return;
+      if(filterDegSessionG && d.session!==filterDegSessionG) return;
+      const t = tonneaux.find(x=>x.id===d.futId); if(!t) return;
+      // Note ancienne non encore archivée mais datée d'avant le dernier entonnage du fût : c'est l'ancien vin
+      const drF = (!d.ancienVin && d.vinDenomination===undefined) ? dateDernierRemplissage(t.id) : null;
+      const probableAncien = !!(drF && d.date && String(d.date).slice(0,10) < drF);
+      const actuel = estNoteVinActuel(d,t) && !probableAncien;
+      let cuvee, mill, dest="";
+      if(actuel){ cuvee = d.vinDenomination || t.denomination || "-"; mill = d.vinMillesime || t.millesime || ""; }
+      else { const v = deduireVinNote(d); cuvee = d.vinDenomination || v.lbl; mill = d.vinMillesime || ((v.lbl.match(/vins clairs (\d{4})/i)||[])[1]) || ""; dest = v.dest; }
+      const cle = `${t.id}|${actuel?"actuel":cuvee}`;
+      (groupes[cle] ||= {cle, t, actuel, cuvee, mill, dest, notes:[]}).notes.push(d);
+    });
+    return Object.values(groupes).map(g=>({
+      ...g,
+      ng: moy(g.notes.map(d=>d.noteG).filter(Boolean)),
+      nb: moy(g.notes.map(d=>d.boise).filter(Boolean)),
+      nl: moy(g.notes.map(d=>d.longueur).filter(Boolean)),
+      sessions: [...new Set(g.notes.map(d=>d.session))],
+    })).filter(g=>{
+      const t=g.t;
+      if(filterDegFut    && !t.id.toLowerCase().includes(filterDegFut.toLowerCase())) return false;
+      if(filterDegCuvee  && g.cuvee!==filterDegCuvee) return false;
+      if(filterDegFabric && t.tonnelier!==filterDegFabric) return false;
+      if(filterDegVolMin && (t.volume||0) < parseFloat(filterDegVolMin)) return false;
+      if(filterDegVolMax && (t.volume||0) > parseFloat(filterDegVolMax)) return false;
+      if(filterDegNote) {
+        const ng=g.ng; if(ng==null) return false;
+        if(filterDegNote==="0-2" && !(ng<2)) return false;
+        if(filterDegNote==="2-3" && !(ng>=2&&ng<3)) return false;
+        if(filterDegNote==="3-4" && !(ng>=3&&ng<4)) return false;
+        if(filterDegNote==="4-5" && !(ng>=4&&ng<=5)) return false;
+      }
+      return true;
+    }).sort((a,b)=>(b.ng||0)-(a.ng||0));
+  })();
 
   return (
     <div style={s.app}>
@@ -5637,7 +5679,7 @@ export default function App() {
                 <select style={{...s.sel,maxWidth:"190px",padding:"5px 9px",fontSize:"12px"}}
                   value={filterDegCuvee} onChange={e=>setFilterDegCuvee(e.target.value)}>
                   <option value="">Toutes les cuvées</option>
-                  {cuveeOptions.map(c=><option key={c} value={c}>{c}</option>)}
+                  {[...new Set([...cuveeOptions, ...lignesDegustation.map(g=>g.cuvee)])].filter(Boolean).sort().map(c=><option key={c} value={c}>{c}</option>)}
                 </select>
                 <select style={{...s.sel,maxWidth:"170px",padding:"5px 9px",fontSize:"12px"}}
                   value={filterDegFabric} onChange={e=>setFilterDegFabric(e.target.value)}>
@@ -5666,7 +5708,7 @@ export default function App() {
                     <i className="ti ti-x" style={{marginRight:"3px"}}/>Réinitialiser
                   </button>
                 )}
-                <span style={{marginLeft:"auto",fontSize:"11px",color:"#8a7248"}}>{futsFiltres.length} / {futsAvecNotes.length} fûts</span>
+                <span style={{marginLeft:"auto",fontSize:"11px",color:"#8a7248"}}>{lignesDegustation.length} vin(s) dégusté(s) · {new Set(lignesDegustation.map(g=>g.t.id)).size} fût(s)</span>
               </div>
 
               <div style={s.card}>
@@ -5680,15 +5722,18 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {futsFiltres.sort((a,b)=>(avgNoteG(b.id)||0)-(avgNoteG(a.id)||0)).map((t,i)=>{
-                        const ng=avgNoteG(t.id); const nb=avgBoise(t.id); const nl=avgLong(t.id);
+                      {lignesDegustation.map((g,i)=>{
+                        const t=g.t, ng=g.ng, nb=g.nb, nl=g.nl;
                         return (
-                          <tr key={t.id}
-                            style={{borderBottom:"1px solid #e8dcc6",cursor:"pointer",background:i%2===0?"transparent":"#F8F6F2",transition:"background 0.1s"}}
-                            onClick={()=>{setSelectedFut(t.id);setView("fiche");setFicheTab("historique");}}>
+                          <tr key={g.cle}
+                            style={{borderBottom:"1px solid #e8dcc6",cursor:"pointer",background:i%2===0?"transparent":"#F8F6F2",transition:"background 0.1s",opacity:g.actuel?1:0.85}}
+                            onClick={()=>{setSelectedFut(t.id);setView("fiche");setFicheTab("degustations");}}>
                             <td style={{padding:"9px 10px",color:"#8B7355",fontWeight:700,fontFamily:"'IBM Plex Mono',monospace"}}>{t.id}</td>
-                            <td style={{padding:"9px 10px",color:"#1a1205",fontWeight:500,maxWidth:"160px"}}>
-                              <div style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{t.denomination}</div>
+                            <td style={{padding:"9px 10px",color:"#1a1205",fontWeight:500,maxWidth:"240px"}}>
+                              <div style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={g.cuvee}>{g.cuvee}</div>
+                              {!g.actuel&&<div style={{fontSize:"10px",color:"#9a8870",fontWeight:400,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}} title={g.dest}>
+                                <span style={{background:"#ede5d4",color:"#7a6840",borderRadius:"3px",padding:"0 5px",marginRight:"4px"}}>ancien vin du fût</span>{g.dest}
+                              </div>}
                             </td>
                             <td style={{padding:"9px 10px"}}>
                               {t.tonnelier
@@ -5696,7 +5741,7 @@ export default function App() {
                                 : <span style={{color:"#c0b090",fontSize:"11px"}}>-</span>
                               }
                             </td>
-                            <td style={{padding:"9px 10px",color:"#6a5838",fontFamily:"'IBM Plex Mono',monospace"}}>{t.millesime||"-"}</td>
+                            <td style={{padding:"9px 10px",color:"#6a5838",fontFamily:"'IBM Plex Mono',monospace"}}>{g.mill||"-"}</td>
                             <td style={{padding:"9px 10px",color:"#6a5838",fontFamily:"'IBM Plex Mono',monospace"}}>{t.volume||0} L</td>
                             <td style={{padding:"9px 10px"}}>
                               <div style={{display:"flex",alignItems:"center",gap:"6px"}}>
@@ -5708,16 +5753,16 @@ export default function App() {
                             </td>
                             <td style={{padding:"9px 10px",color:"#6a5838",fontFamily:"'IBM Plex Mono',monospace"}}>{nb?.toFixed(1)||"-"}</td>
                             <td style={{padding:"9px 10px",color:"#6a5838",fontFamily:"'IBM Plex Mono',monospace"}}>{nl?.toFixed(1)||"-"}</td>
-                            <td style={{padding:"9px 10px",color:"#7a6840",textAlign:"center"}}>{notesForFut(t.id).length}</td>
+                            <td style={{padding:"9px 10px",color:"#7a6840",textAlign:"center"}}>{g.notes.length}</td>
                             <td style={{padding:"9px 10px",color:"#8a7248",fontSize:"11px",maxWidth:"120px"}}>
-                              <div style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{sessions(t.id).join(", ")}</div>
+                              <div style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{g.sessions.join(", ")}</div>
                             </td>
                           </tr>
                         );
                       })}
-                      {futsFiltres.length===0&&(
+                      {lignesDegustation.length===0&&(
                         <tr><td colSpan={10} style={{padding:"24px 10px",color:"#8a7248",fontSize:"13px",textAlign:"center"}}>
-                          {hasFilter?"Aucun fût ne correspond aux filtres.":"Aucune note encore."}
+                          {hasFilter?"Aucun vin ne correspond aux filtres.":"Aucune note pour cette période."}
                         </td></tr>
                       )}
                     </tbody>
