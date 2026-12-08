@@ -4231,6 +4231,11 @@ export default function App() {
   // Fiche fût : la suite des vins (campagnes) du fût, du plus récent au plus ancien, avec leurs notes
   const VinsSuccessifs = ({futId}) => {
     const camps = [...campagnesDuFut(futId)].reverse();
+    // Notes repliables par session (par défaut : dépliées pour le vin actuel, repliées pour les anciens vins)
+    const cleSess = (c, sess) => `${futId}|${c.cle}|${sess}`;
+    const estReplie = (c, sess) => { const v = notesRepliees[cleSess(c,sess)]; return v===undefined ? !c.actuelle : v; };
+    const toutesSess = camps.flatMap(c=>[...new Set(c.notes.map(n=>n.session))].map(sess=>({c,sess})));
+    const toutReplier = (val) => setNotesRepliees(prev=>{ const n={...prev}; toutesSess.forEach(({c,sess})=>{ n[cleSess(c,sess)]=val; }); return n; });
     const tFut = tonneaux.find(x=>x.id===futId);
     if(!camps.length || camps.every(c=>!c.notes.length && !c.debut && !c.fin && !c.actuelle))
       return <div style={{color:"#8a7248",fontSize:"13px",padding:"8px 0"}}>Aucune campagne ni note de dégustation pour ce fût.</div>;
@@ -4238,6 +4243,10 @@ export default function App() {
     return (
       <div style={{display:"grid",gap:"12px"}}>
         <div style={{fontSize:"11px",color:"#9a8870"}}>
+          {toutesSess.length>0&&<span style={{float:"right",display:"inline-flex",gap:"6px"}}>
+            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 8px"}} onClick={()=>toutReplier(false)}>▾ Tout déplier</button>
+            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 8px"}} onClick={()=>toutReplier(true)}>▸ Tout replier</button>
+          </span>}
           Une campagne = un vin dans le fût, du remplissage jusqu'à sa sortie (assemblage, tirage, soutirage ou vidange). {camps.length} campagne(s) · {camps.reduce((x,c)=>x+c.notes.length,0)} note(s){(()=>{ const nm=noteMoyenneFut(futId); return nm?<> · <b style={{color:couleurNote(nm.moy)}}>note moyenne du fût {nm.moy.toFixed(2)}/5</b></>:null; })()}.
         </div>
         {camps.map((c,i)=>{
@@ -4278,10 +4287,16 @@ export default function App() {
                   ? <div style={{fontSize:"12px",color:"#9a8870",fontStyle:"italic"}}>Pas de dégustation pendant cette campagne.</div>
                   : sessionsC.map(sess=>{
                       const ns = c.notes.filter(n=>n.session===sess);
+                      const replie = estReplie(c, sess);
+                      const moyS = (()=>{ const v=ns.map(n=>n.noteG).filter(Boolean); return v.length ? v.reduce((a,b)=>a+b,0)/v.length : null; })();
                       return (
                         <div key={sess} style={{marginTop:"6px"}}>
-                          <div style={{fontSize:"11px",color:"#7a5200",fontWeight:600}}>{sess} <span style={{color:"#9a8870",fontWeight:400}}>· {fmt(ns[0]?.date)} · {ns.length} note(s)</span></div>
-                          {ns.map(d=><DegRow key={d.id} d={d}/>)}
+                          <button type="button" onClick={()=>setNotesRepliees(prev=>({...prev,[cleSess(c,sess)]:!replie}))} title={replie?"Afficher les notes et commentaires":"Replier les notes et commentaires"}
+                            style={{display:"flex",alignItems:"center",gap:"6px",width:"100%",background:"none",border:"none",padding:"3px 0",cursor:"pointer",textAlign:"left",fontSize:"11px",color:"#7a5200",fontWeight:600}}>
+                            <span style={{display:"inline-block",width:"12px",fontSize:"10px",color:"#8B7355",transition:"transform 0.15s",transform:replie?"rotate(-90deg)":"none"}}>▾</span>
+                            {sess} <span style={{color:"#9a8870",fontWeight:400}}>· {fmt(ns[0]?.date)} · {ns.length} note(s){moyS!=null?<> · moyenne <b style={{color:coulNote(moyS)}}>{moyS.toFixed(2)}</b></>:null}</span>
+                          </button>
+                          {!replie && ns.map(d=><DegRow key={d.id} d={d}/>)}
                         </div>
                       );
                     })}
@@ -4299,6 +4314,7 @@ export default function App() {
 
   const selectedT   = selectedFut ? getTonneau(selectedFut) : null;
   const groupeActif = groupeDeVue(view);
+  const [notesRepliees, setNotesRepliees] = useState({});   // fiche fût : sessions de dégustation repliées / dépliées
   const [menuOuvert, setMenuOuvert] = useState(null);   // rubrique dont le menu déroulant est ouvert
   const selectedP   = selectedT ? Math.round((selectedT.contenuActuel/selectedT.volume)*100) : 0;
   const selectedMvts= selectedT ? mouvements.filter(m=>m.futSource?.includes(selectedT.id)||m.futDest===selectedT.id) : [];
