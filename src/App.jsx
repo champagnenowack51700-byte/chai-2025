@@ -74,7 +74,7 @@ const fmt = (d) => {
 };
 
 // -- Persistance de la navigation dans l'URL (pour rester sur la meme page apres un rafraichissement) --
-const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","assemblage","tirages","stock","fiche"];
+const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche"];
 const getInitialView = () => {
   try {
     const v = new URLSearchParams(window.location.search).get("view");
@@ -554,6 +554,184 @@ const quantiteTotaleProduit = (p, surface) => {
 // libs = { JSZip, jsPDF, autoTable } (chargés à la demande pour ne pas alourdir l'application)
 // data = { traitements, biodynamies, amendements, vendanges, mouvements, assemblages, tirages,
 //          pdfDocs, pdfFactures, parcelles, cuvesCuverie, stockProduits }
+// ===== Lecture des bulletins d'analyses de laboratoire (format IOC) =====
+// pages : [[{str, x, y}, …], …] (texte positionné de chaque page, extrait par pdf.js)
+const PARAMS_ANALYSE = [
+  {k:"at",       lbl:"Acidité totale",   court:"Ac. tot.", u:"g H₂SO₄/L", re:/^acidit[eé] totale/i, dec:1},
+  {k:"ph",       lbl:"pH",               court:"pH",       u:"",          re:/^ph$/i, dec:2},
+  {k:"av",       lbl:"Acidité volatile", court:"Ac. vol.", u:"g H₂SO₄/L", re:/^acidit[eé] volatile/i, dec:2},
+  {k:"so2l",     lbl:"SO₂ libre",        court:"SO₂ L",    u:"mg/L",      re:/^(dioxyde de soufre|anhydride sulfureux|so2|so₂) libre/i, dec:0},
+  {k:"so2t",     lbl:"SO₂ total",        court:"SO₂ T",    u:"mg/L",      re:/^(dioxyde de soufre|anhydride sulfureux|so2|so₂) total/i, dec:0},
+  {k:"malique",  lbl:"Acide malique",    court:"Malique",  u:"g/L",       re:/^acide (l-)?malique/i, dec:1},
+  {k:"lactique", lbl:"Acide lactique",   court:"Lactique", u:"g/L",       re:/^acide (l-)?lactique/i, dec:1},
+  {k:"sucres",   lbl:"Sucres (glucose + fructose)", court:"Sucres", u:"g/L", re:/^(sucres|glucose|fructose)/i, dec:1},
+  {k:"densite",  lbl:"Densité",          court:"Densité",  u:"",          re:/^(densit|masse volumique)/i, dec:4},
+  {k:"tav",      lbl:"TAV",              court:"TAV",      u:"% vol",     re:/^(titre alcoom|tav\b|alcool)/i, dec:2},
+];
+// Paramètre connu, ou paramètre lu tel quel sur le bulletin (clé « x_… », libellé gardé dans a.libelles)
+const infoParam = (k, a) => PARAMS_ANALYSE.find(p=>p.k===k) || (()=>{ const l=a?.libelles?.[k]?.lbl || String(k).replace(/^x_/,"").replace(/_/g," "); return {k, lbl:l, court:l.length>14?l.slice(0,13)+"…":l, u:a?.libelles?.[k]?.u||"", dec:null}; })();
+const clesParams = (liste) => { const set=new Set(); liste.forEach(a=>Object.keys(a.valeurs||{}).forEach(k=>set.add(k)));
+  return [...PARAMS_ANALYSE.map(p=>p.k).filter(k=>set.has(k)), ...[...set].filter(k=>!PARAMS_ANALYSE.some(p=>p.k===k)).sort()]; };
+const STATUTS_FA = {
+  pas_commencee: {lbl:"Pas commencée",   ic:"⚪", c:"#7a6840", bg:"#f0ede8"},
+  en_cours:      {lbl:"En cours",        ic:"🟡", c:"#8a6a00", bg:"#fbf3d0"},
+  bloquee:       {lbl:"Lente / arrêtée", ic:"🔴", c:"#b03a2e", bg:"#fbe9e7"},
+  terminee:      {lbl:"Terminée",        ic:"🟢", c:"#1a7a40", bg:"#e2f2e6"},
+};
+const statutFaDepuisTexte = (t) => {
+  const u = String(t||"").toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  if(!/ALCOOLIQUE/.test(u)) return null;
+  if(/PAS COMMENCEE|NON COMMENCEE|NON DEMARREE|PAS DEMARREE/.test(u)) return "pas_commencee";
+  if(/ARRETEE|BLOQUEE|LANGUISSANTE|LENTE|STOPPEE/.test(u)) return "bloquee";
+  if(/EN COURS|DEBUT/.test(u)) return "en_cours";
+  if(/TERMINEE|ACHEVEE|FAITE|SECHE/.test(u)) return "terminee";
+  return null;
+};
+const STATUTS_MALO = {
+  pas_faite:    {lbl:"Pas faite",    ic:"⚪", c:"#7a6840", bg:"#f0ede8"},
+  en_cours:     {lbl:"En cours",     ic:"🟡", c:"#8a6a00", bg:"#fbf3d0"},
+  tres_avancee: {lbl:"Très avancée", ic:"🟠", c:"#a0520a", bg:"#fbe6d0"},
+  terminee:     {lbl:"Terminée",     ic:"🟢", c:"#1a7a40", bg:"#e2f2e6"},
+};
+// "<0.2 (LQ)" -> {num:0.2, inf:true, brut:"<0.2 (LQ)"} ; "4.8" -> {num:4.8}
+const lireValeurAnalyse = (txt) => {
+  const brut = String(txt||"").replace(/\s+/g," ").trim();
+  if(!brut || brut==="--" || /^nd$/i.test(brut)) return null;
+  const m = brut.replace(",",".").match(/^([<>])?\s*(\d+(?:\.\d+)?)/);
+  if(!m) return null;
+  return {num:parseFloat(m[2]), inf:m[1]==="<", sup:m[1]===">", brut};
+};
+const statutMaloDepuisTexte = (t) => {
+  const u = String(t||"").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
+  if(!/MALOLACTIQUE/.test(u)) return null;
+  if(/PAS FAITE|N'EST PAS FAITE|NON FAITE|NON DEMARREE|PAS COMMENCEE/.test(u)) return "pas_faite";
+  if(/TRES AVANCEE/.test(u)) return "tres_avancee";
+  if(/EN COURS|DEBUT/.test(u)) return "en_cours";
+  if(/TERMINEE|ACHEVEE|FAITE/.test(u)) return "terminee";
+  return null;
+};
+const sansEspaces = (s) => String(s||"").toUpperCase().replace(/\s+/g,"");
+const analyserBulletinLabo = (pages) => {
+  const res = {rapport:"", date:"", labo:"", echantillons:[]};
+  const toutTexte = pages.flat().map(i=>i.str).join("\n");
+  res.rapport = (toutTexte.match(/RAPPORT D'ANALYSES?\s*N°\s*(\d+)/i)||[])[1] || "";
+  const md = toutTexte.match(/\bLe\s+(\d{2})\/(\d{2})\/(\d{4})\s+à/i);
+  if(md) res.date = `${md[3]}-${md[2]}-${md[1]}`;
+  if(/INSTITUT OENOLOGIQUE DE CHAMPAGNE/i.test(toutTexte)) res.labo = "IOC Épernay";
+  else res.labo = (pages[0]||[]).find(i=>/LABORATOIRE|INSTITUT|OENOLOG/i.test(i.str))?.str || "";
+  const parEch = {};
+  pages.forEach(items=>{
+    // dédoublonnage (certains PDF répètent l'en-tête du tableau) et regroupement en lignes
+    const vus = new Set();
+    const its = items.filter(i=>i.str && i.str.trim()).filter(i=>{ const k=`${i.str}|${Math.round(i.x)}|${Math.round(i.y)}`; if(vus.has(k)) return false; vus.add(k); return true; });
+    const lignes = [];
+    [...its].sort((a,b)=>b.y-a.y || a.x-b.x).forEach(i=>{
+      const l = lignes.find(l=>Math.abs(l.y-i.y)<=2.5);
+      if(l) l.items.push(i); else lignes.push({y:i.y, items:[i]});
+    });
+    lignes.forEach(l=>{ l.items.sort((a,b)=>a.x-b.x); l.txt=l.items.map(i=>i.str).join(" ").replace(/\s+/g," ").trim(); l.lbl=l.items.filter(i=>i.x<150).map(i=>i.str).join(" ").trim(); });
+    let bloc = null; const blocs = [];
+    let modeComm = false, comm = null;
+    const finComm = () => { if(comm && bloc) bloc.comms.push(comm); comm=null; };
+    lignes.forEach((l,idx)=>{
+      if(l.y < 45 || /^\d+\s*\/\s*\d+$/.test(l.txt)) return;              // pied de page
+      if(/^Produit\b/i.test(l.lbl)){
+        finComm(); modeComm=false;
+        // même tableau répété : on garde le bloc existant
+        if(bloc && !bloc.fini && Math.abs(bloc.yProduit-l.y)<3) return;
+        bloc = {yProduit:l.y, cols:l.items.filter(i=>i.x>=150).map(i=>i.x), rows:{}, refLignes:[], comms:[], fini:false};
+        blocs.push(bloc);
+        bloc.rows.produit = l;
+        return;
+      }
+      if(!bloc) return;
+      if(/^Pour l['’]?[eé]chantillon/i.test(l.txt)){ finComm(); modeComm=true; bloc.fini=true; comm={entete:l.txt, txt:[]}; return; }
+      if(modeComm){
+        if(/^L['’]?Oenologue$|Oenologue$/i.test(l.txt) || /Pour les besoins des analyses|Ce rapport d'analyse|conséquent ne répond/i.test(l.txt)) return;
+        if(comm && !/:\s*$/.test(comm.entete) && comm.txt.length===0 && !/^[A-ZÉ ]{6,}/.test(l.txt) && l.txt.length<80 && /:\s*$/.test(l.txt)){ comm.entete += " "+l.txt; return; }
+        if(comm) comm.txt.push(l.txt);
+        return;
+      }
+      if(bloc.fini) return;
+      const lbl = l.lbl;
+      if(/^Ref vin/i.test(lbl)){ bloc.enRef=true; bloc.refLignes.push(l); return; }
+      if(/^Divers/i.test(lbl) || /^Volume/i.test(lbl)){ bloc.enRef=false; return; }
+      if(/^N° ?Echantillon|^N° ?Échantillon/i.test(lbl)){ bloc.enRef=false; bloc.rows.ech=l; return; }
+      if(/^Re[çc]u le/i.test(lbl)){ bloc.rows.recu=l; return; }
+      if(/^Type\b/i.test(lbl)){ bloc.rows.type=l; return; }
+      if(bloc.enRef && !lbl){ bloc.refLignes.push(l); return; }
+      if(lbl){ bloc.enRef=false; (bloc.params ||= []).push(l); }
+    });
+    finComm();
+    blocs.forEach(b=>{
+      if(!b.cols.length) return;
+      const col = (x) => { let best=-1, d=1e9; b.cols.forEach((cx,i)=>{ const dd=Math.abs(cx-x); if(dd<d){d=dd;best=i;} }); return d<=45?best:-1; };
+      const cellules = (l) => { const out=b.cols.map(()=>[]); (l?.items||[]).filter(i=>i.x>=150).forEach(i=>{ const c=col(i.x); if(c>=0) out[c].push(i.str); }); return out.map(a=>a.join(" ").replace(/\s+/g," ").trim()); };
+      const ech = cellules(b.rows.ech), recu = cellules(b.rows.recu), prod = cellules(b.rows.produit), typ = cellules(b.rows.type);
+      const refs = b.cols.map(()=>[]);
+      b.refLignes.forEach(l=>cellules(l).forEach((v,i)=>{ if(v) refs[i].push(v); }));
+      const xMaxCol = Math.max(...b.cols) + 45;
+      const lignesParams = (b.params||[]).map(l=>({l, p:PARAMS_ANALYSE.find(p=>p.re.test(l.lbl)), v:cellules(l),
+        u:l.items.filter(i=>i.x>xMaxCol).map(i=>i.str).join("").replace(/gH2SO4\/L/i,"g H₂SO₄/L").trim()}));
+      b.cols.forEach((_,i)=>{
+        const refVin = refs[i].join(" ").replace(/\s+/g," ").replace(/\s*\/\s*/g,"/").trim();
+        const numEch = ech[i] || "";
+        if(!refVin && !numEch) return;
+        const r = recu[i]?.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+        const valeurs = {}, bruts = {}, libelles = {};
+        lignesParams.forEach(({l,p,v,u})=>{
+          const val = lireValeurAnalyse(v[i]); if(!val) return;
+          const k = p ? p.k : "x_"+String(l.lbl).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"");
+          valeurs[k] = val.num; if(val.inf||val.sup) bruts[k] = val.brut;
+          if(!p) libelles[k] = {lbl:l.lbl, u};
+        });
+        const e = {echantillon:numEch, refVin, produit:prod[i]||"", type:typ[i]||"", dateReception:r?`${r[3]}-${r[2]}-${r[1]}`:"", valeurs, bruts, libelles, commentaires:[], statutLabo:null, statutFa:null, reanalyseJours:null};
+        parEch[numEch||refVin] = e;
+        res.echantillons.push(e);
+      });
+      // commentaires : rattachés aux échantillons cités dans l'en-tête « Pour l'échantillon … : »
+      b.comms.forEach(cm=>{
+        const liste = cm.entete.replace(/^Pour l['’]?[eé]chantillons?\s*/i,"").replace(/:\s*$/,"");
+        const cles = liste.split(/\s*,\s*/).map(sansEspaces).filter(Boolean);
+        const cibles = res.echantillons.filter(e=>cles.some(k=>k===sansEspaces(e.refVin) || (k.length>3 && sansEspaces(e.refVin).includes(k)) || (sansEspaces(e.refVin).length>3 && k.includes(sansEspaces(e.refVin)))));
+        const texte = cm.txt.join(" ").replace(/\s+/g," ").trim();
+        if(!texte) return;
+        cibles.forEach(e=>{
+          e.commentaires.push(texte);
+          const st = statutMaloDepuisTexte(texte); if(st) e.statutLabo = st;
+          const sf = statutFaDepuisTexte(texte); if(sf) e.statutFa = sf;
+          const rj = texte.match(/dans\s*:?\s*(\d+)\s*jours/i); if(rj) e.reanalyseJours = parseInt(rj[1]);
+        });
+      });
+    });
+  });
+  return res;
+};
+// Numéro de fût dans la référence du labo : « 22.46 MB/BAUCH BELLEVUE », « ARPENT R 23.19 », « 104 VINCELLES/TRY »
+const futDepuisRefLabo = (refVin, idsFuts, cle) => {
+  const toks = String(refVin||"").split(/[\s/]+/).filter(Boolean);
+  const cands = toks.filter(t=>/^\d{2,3}[.,\-]\d{1,2}\+?$/.test(t) || /^\d{2,5}$/.test(t));
+  const parCle = new Map(idsFuts.map(id=>[cle(id), id]));
+  for(const c of cands){ const k=cle(c.replace(",",".")); if(parCle.has(k)) return {futId:parCle.get(k), connu:true, token:c}; }
+  const c = cands.find(t=>/[.,\-]/.test(t)) || cands[0];
+  return c ? {futId:cle(c.replace(",",".")), connu:false, token:c} : {futId:"", connu:false, token:""};
+};
+const designationRefLabo = (refVin, token) => String(refVin||"").replace(token||"\u0000","").replace(/\s+/g," ").replace(/^[\s/]+|[\s/]+$/g,"").trim();
+// Texte positionné de chaque page d'un PDF (pdf.js, chargé à la demande)
+const lirePdfTextePositionne = async (file) => {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  if(!pdfjs.GlobalWorkerOptions.workerSrc){
+    pdfjs.GlobalWorkerOptions.workerSrc = (typeof window!=="undefined" && window.__PDFJS_WORKER__) || (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
+  }
+  const doc = await pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;
+  const pages = [];
+  for(let i=1;i<=doc.numPages;i++){
+    const pg = await doc.getPage(i); const tc = await pg.getTextContent();
+    pages.push(tc.items.filter(it=>it.str!=null).map(it=>({str:it.str, x:it.transform[4], y:it.transform[5]})));
+  }
+  return pages;
+};
+
 const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Champagne Nowack") => {
   const { JSZip, jsPDF, autoTable } = libs;
   const zip = new JSZip();
@@ -831,6 +1009,23 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
   }
   sommaire.push(["06 Factures stock produits","Factures / BL (date d'ajout)",factStock.length]);
 
+  // ===== 07 Analyses de laboratoire =====
+  const anas = (data.analyses||[]).filter(a=>dansPeriode(a.date)).sort((a,b)=>String(a.date).localeCompare(String(b.date)) || String(a.futId).localeCompare(String(b.futId)));
+  const bulletinsLabo = (data.pdfDocs||[]).filter(p=>p.categorie==="analyses_labo" && dansPeriode(p.dateFacture||p.dateUpload));
+  if(anas.length || bulletinsLabo.length){
+    const d07 = racine.folder("07_Analyses_laboratoire");
+    const vA = (a,k) => a.bruts?.[k] || (a.valeurs?.[k]!=null ? String(a.valeurs[k]) : "-");
+    const stLbl = {pas_faite:"Pas faite", en_cours:"En cours", tres_avancee:"Très avancée", terminee:"Terminée"};
+    d07.file("Registre_analyses.pdf", registre("Registre des analyses de laboratoire", `${anas.length} analyse(s)`,
+      ["Date","Fût / cuve","Laboratoire / type","N° rapport","Acidité totale","pH","Acidité volatile","SO2 total (mg/L)","Acide malique (g/L)","Autres valeurs","Malo","FA","Commentaires"],
+      anas.map(a=>[fmtD(a.date), String(a.futId||"").startsWith("cuve_")?nomCuve(String(a.futId).slice(5)):(a.futId||"-"), [a.labo, a.type].filter(Boolean).join(" - ")||"-", a.rapport||"-",
+        vA(a,"at"), vA(a,"ph"), vA(a,"av"), vA(a,"so2t"), vA(a,"malique"),
+        Object.keys(a.valeurs||{}).filter(k=>!["at","ph","av","so2t","malique"].includes(k)).map(k=>`${infoParam(k,a).lbl.replace(/₂/g,"2")} ${vA(a,k)}`).join(" ; ")||"-",
+        stLbl[a.statutManuel||a.statutLabo]||"-", (STATUTS_FA[a.statutFaManuel||a.statutFaLabo]||{}).lbl||"-", (a.commentaires||[]).join(" ")||"-"])));
+    bulletinsLabo.forEach(p=>ajouterPdf(d07.folder("Bulletins_laboratoire"), "07", p, String(p.dateFacture||"").slice(0,10)));
+  }
+  sommaire.push(["07 Analyses de laboratoire","Analyses (registre)",anas.length],["","Bulletins du laboratoire (PDF)",bulletinsLabo.length]);
+
   // ===== 00 Sommaire =====
   const doc = new jsPDF({unit:"mm", format:"a4"});
   doc.setFont("helvetica","bold"); doc.setFontSize(18); doc.setTextColor(44,62,80);
@@ -913,6 +1108,23 @@ export default function App() {
   const [archDegDu,       setArchDegDu]       = useState(()=>(new Date().getFullYear()-1)+"-01-01");
   const [archDegAu,       setArchDegAu]       = useState(()=>(new Date().getFullYear()-1)+"-12-31");
   const [voirArchivesDeg, setVoirArchivesDeg] = useState(false);
+  // Analyses de laboratoire (page Analyses)
+  const [analyses,         setAnalyses]         = useState([]);
+  const [reglagesAnalyses, setReglagesAnalyses] = useState([]);
+  const [anaCamp,          setAnaCamp]          = useState(null);
+  const [anaOnglet,        setAnaOnglet]        = useState("suivi");   // suivi | liste
+  const [anaMode,          setAnaMode]          = useState(null);      // malo | fa | av | so2 | p:<paramètre> (null = d'après le dernier bulletin)
+  const [anaFiltreStatut,  setAnaFiltreStatut]  = useState("");
+  const [anaAlertesSeul,   setAnaAlertesSeul]   = useState(false);
+  const [anaPleins,        setAnaPleins]        = useState(false);
+  const [anaRecherche,     setAnaRecherche]     = useState("");
+  const [anaTri,           setAnaTri]           = useState("fut");
+  const [importAna,        setImportAna]        = useState(null);
+  const [importAnaEnCours, setImportAnaEnCours] = useState(false);
+  const [showSaisieAna,    setShowSaisieAna]    = useState(false);
+  const [showSeuilsAna,    setShowSeuilsAna]    = useState(false);
+  const ANA_FORM_VIDE = {futId:"", date:new Date().toISOString().slice(0,10), labo:"", rapport:"", at:"", ph:"", av:"", so2l:"", so2t:"", malique:"", lactique:"", sucres:"", densite:"", tav:"", type:"", statut:"", statutFa:"", commentaire:""};
+  const [anaForm,          setAnaForm]          = useState(ANA_FORM_VIDE);
   const [showCompareDeg,  setShowCompareDeg]  = useState(false);
   const [cmpSessA,        setCmpSessA]        = useState("");
   const [cmpSessB,        setCmpSessB]        = useState("");
@@ -1237,6 +1449,8 @@ export default function App() {
   const deleteMouvementFb = (id) => fbDelete("mouvements", id);
   const saveDegustation = (d) => fbSave("degustations", d.id, d);
   const deleteDegustationFb = (id) => fbDelete("degustations", id);
+  const saveAnalyse = (a) => fbSave("analyses", a.id, a);
+  const deleteAnalyseFb = (id) => fbDelete("analyses", id);
   const saveCampagne = (c) => fbSave("campagnes", c.id, c);
   const deleteCampagneFb = (id) => fbDelete("campagnes", id);
   const saveTirage = (t) => fbSave("tirages", t.id, t);
@@ -1766,6 +1980,8 @@ export default function App() {
     ["surfacesExploitees", setSurfacesExploitees],
     ["rendements",    setRendementsAnnuels],
     ["apportsParcelles", setApportsParcelles],
+    ["analyses",      setAnalyses],
+    ["reglagesAnalyses", setReglagesAnalyses],
   ];
 
   const refreshFromFirebase = async () => {
@@ -2086,6 +2302,146 @@ export default function App() {
     return res;
   }, [campagnesParFut, tonneaux]);
   const campagneDeNote = (d) => campagnesParFut.parNote[d.id]?.camp || null;
+  // ===== Analyses de laboratoire =====
+  // Une analyse est rattachée, par sa date, au vin présent dans le fût (même logique de campagnes que les dégustations)
+  const SEUILS_ANA_DEFAUT = {avVigilance:0.40, avMax:0.50, so2lMin:10, so2tMax:60, phMin:2.90, maloFinie:0.3, sucresFinFa:2};
+  const seuilsAna = {...SEUILS_ANA_DEFAUT, ...(reglagesAnalyses.find(r=>r.id==="seuils")||{})};
+  const campagneAnneeDe = (d) => { const x=String(d||"").slice(0,10); if(!/^\d{4}-/.test(x)) return null; const Y=parseInt(x.slice(0,4)); return x>=debutVendange(Y)?Y:Y-1; };
+  const maloFinieParValeur = (a) => a.valeurs?.malique!=null && (String(a.bruts?.malique||"").trim().startsWith("<") || a.valeurs.malique<=seuilsAna.maloFinie);
+  const statutMaloDe = (a) => a.statutManuel || a.statutLabo || (maloFinieParValeur(a) ? "terminee" : null);
+  const faFinieParValeur = (a) => a.valeurs?.sucres!=null && (String(a.bruts?.sucres||"").trim().startsWith("<") || a.valeurs.sucres<=seuilsAna.sucresFinFa);
+  const statutFaDe = (a) => a.statutFaManuel || a.statutFaLabo || (a.valeurs?.sucres!=null ? (faFinieParValeur(a) ? "terminee" : "en_cours") : null);
+  const sourceStatutFa = (a) => a.statutFaManuel ? "statut corrigé à la main" : a.statutFaLabo ? "d'après le commentaire du labo" : a.valeurs?.sucres!=null ? `déduit des sucres (terminée si ≤ ${seuilsAna.sucresFinFa} g/L)` : "statut non indiqué";
+  // Analyse concernée par le suivi de la malo / de la fermentation alcoolique
+  const estAnaMalo = (a) => a.valeurs?.malique!=null || !!a.statutLabo || !!a.statutManuel;
+  const estAnaFa = (a) => a.valeurs?.sucres!=null || a.valeurs?.densite!=null || !!a.statutFaLabo || !!a.statutFaManuel;
+  const sourceStatutMalo = (a) => a.statutManuel ? "statut corrigé à la main" : a.statutLabo ? "d'après le commentaire du labo" : maloFinieParValeur(a) ? `déduit : acide malique ≤ ${seuilsAna.maloFinie} g/L` : "statut non indiqué par le labo";
+  const alertesAnalyse = (a) => {
+    const v=a.valeurs||{}, r=[];
+    if(v.av!=null && v.av>=seuilsAna.avMax) r.push({k:"av", txt:`Acidité volatile ${v.av} (seuil ${seuilsAna.avMax})`});
+    if(v.so2t!=null && v.so2t>=seuilsAna.so2tMax) r.push({k:"so2t", txt:`SO₂ total ${v.so2t} mg/L (seuil ${seuilsAna.so2tMax})`});
+    if(v.ph!=null && v.ph<seuilsAna.phMin) r.push({k:"ph", txt:`pH ${v.ph} (seuil ${seuilsAna.phMin})`});
+    (a.commentaires||[]).forEach(c=>{ if(!/malolactique/i.test(c) && /volatil|trop|anormal|[ée]lev|attention|alt[ée]r|d[ée]viation|acescence/i.test(c)) r.push({k:"labo", txt:`Labo : ${c}`}); });
+    return r;
+  };
+  const dateReanalyse = (a) => { if(!a.reanalyseJours || !a.date) return null; const x=new Date(String(a.date).slice(0,10)+"T12:00:00"); x.setDate(x.getDate()+a.reanalyseJours); return x.toISOString().slice(0,10); };
+  const nomContenantAna = (id) => String(id||"").startsWith("cuve_") ? (cuvesCuverie.find(c=>c.id===String(id).slice(5))?.nom || id) : id;
+  const campagneAnalyse = (a) => {
+    const camps = campagnesDuFut(a.futId); if(!camps.length) return null;
+    const D = String(a.date||"").slice(0,10); let c = camps[0];
+    camps.forEach(x=>{ if(x.debut===null || (D && x.debut<=D)) c = x; });
+    return c;
+  };
+  const triDateAna = (a,b) => String(a.date||"").localeCompare(String(b.date||"")) || String(a.echantillon||"").localeCompare(String(b.echantillon||""));
+  const analysesDuFut = (futId) => analyses.filter(a=>a.futId===futId).sort(triDateAna);
+  const analysesCampagneFut = (futId, camp) => analysesDuFut(futId).filter(a=>campagneAnalyse(a)?.cle===camp.cle);
+  const derniereAnalyseActuelle = (futId, f=()=>true) => { const l=analysesDuFut(futId).filter(a=>f(a) && campagneAnalyse(a)?.actuelle); return l[l.length-1]||null; };
+  const fmtValAna = (a, k) => { if(a.bruts?.[k]) return a.bruts[k].replace(/\s*\((LQ|LD)\)/,""); const v=a.valeurs?.[k]; if(v==null) return "-"; const p=PARAMS_ANALYSE.find(p=>p.k===k); return p ? Number(v).toFixed(p.dec) : String(v); };
+  const numFutTri = (id) => { const m=String(id).match(/^(\d+)(?:\.(\d+))?/); return m ? parseInt(m[1])*1000+parseInt(m[2]||0) : 1e9; };
+  const BadgeMalo = ({st, title, petit, statuts, prefixe}) => {
+    if(!st) return <span style={{fontSize:petit?"10px":"11px",color:"#9a8870"}} title={title||"Statut non indiqué"}>{prefixe?`${prefixe} : `:""}—</span>;
+    const m=(statuts||STATUTS_MALO)[st]; if(!m) return null;
+    return <span title={title} style={{display:"inline-flex",alignItems:"center",gap:"3px",fontSize:petit?"10px":"11px",background:m.bg,color:m.c,borderRadius:"10px",padding:petit?"0 6px":"1px 8px",fontWeight:600,whiteSpace:"nowrap"}}>{m.ic} {prefixe?`${prefixe} : `:""}{m.lbl}</span>;
+  };
+  // Petite courbe d'un paramètre (malique par défaut) au fil des analyses
+  const CourbeMalique = ({liste, w=150, h=36, k="malique"}) => {
+    const pts = liste.filter(a=>a.valeurs?.[k]!=null);
+    if(pts.length<2) return null;
+    const seuil = k==="malique" ? seuilsAna.maloFinie : k==="sucres" ? seuilsAna.sucresFinFa : null;
+    const vals = pts.map(a=>a.valeurs[k]);
+    const min = k==="densite" ? Math.min(...vals) : 0, max = Math.max(...vals, seuil??0, min+0.0001);
+    const x = (i) => 6 + i*(w-12)/(pts.length-1), y = (v) => h-6 - ((v-min)/(max-min||1))*(h-12);
+    const coul = (a) => k==="malique" ? STATUTS_MALO[statutMaloDe(a)]?.c : (k==="sucres"||k==="densite") ? STATUTS_FA[statutFaDe(a)]?.c : null;
+    const ip = infoParam(k, pts.find(a=>a.libelles?.[k]));
+    return (
+      <svg width={w} height={h} style={{display:"block"}}>
+        <title>{`Évolution : ${ip.lbl}${seuil!=null?" (pointillés : seuil de fin de fermentation)":""}`}</title>
+        {seuil!=null&&<line x1="6" x2={w-6} y1={y(seuil)} y2={y(seuil)} stroke="#1a7a40" strokeDasharray="3 3" strokeWidth="0.8" opacity="0.6"/>}
+        <polyline points={pts.map((a,i)=>`${x(i)},${y(a.valeurs[k])}`).join(" ")} fill="none" stroke="#8B7355" strokeWidth="1.6"/>
+        {pts.map((a,i)=><circle key={a.id||i} cx={x(i)} cy={y(a.valeurs[k])} r="2.6" fill={coul(a)||"#8B7355"}><title>{`${fmt(a.date)} : ${fmtValAna(a,k)}${ip.u?` ${ip.u}`:""}`}</title></circle>)}
+      </svg>
+    );
+  };
+  const futNormAna = (v) => tonneaux.find(t=>cleFut(t.id)===cleFut(v))?.id || String(v||"").trim();
+  const lireFichierBase64 = (file) => new Promise((ok,ko)=>{ const r=new FileReader(); r.onload=e=>ok(e.target.result); r.onerror=ko; r.readAsDataURL(file); });
+  const importerBulletinAnalyses = async (file) => {
+    if(!file) return;
+    setImportAnaEnCours(true);
+    try {
+      const pages = await lirePdfTextePositionne(file);
+      const b = analyserBulletinLabo(pages);
+      if(!b.echantillons.length){ alert("Aucun échantillon trouvé dans ce PDF. Est-ce bien un bulletin d'analyses du laboratoire ?"); setImportAnaEnCours(false); return; }
+      const ids = tonneaux.map(t=>t.id);
+      const lignes = b.echantillons.map((e,i)=>{ const f=futDepuisRefLabo(e.refVin, ids, cleFut); return {key:`${e.echantillon||"x"}_${i}`, e, futId:f.futId, designation:designationRefLabo(e.refVin,f.token), statut:e.statutLabo||"", statutFa:e.statutFa||"", inclure:true}; });
+      const date = b.date || lignes[0]?.e.dateReception || new Date().toISOString().slice(0,10);
+      const deja = b.rapport ? analyses.filter(a=>a.rapport===b.rapport).length : 0;
+      setImportAna({nomFichier:file.name, file, rapport:b.rapport, date, labo:b.labo||"Laboratoire", lignes, deja, joindrePdf:true, taille:file.size});
+    } catch(err){
+      console.error(err);
+      alert("Le PDF n'a pas pu être lu : "+(err?.message||err)+"\n\nSi c'est la première fois, vérifiez que pdfjs-dist est installé (npm install pdfjs-dist@4.10.38).");
+    }
+    setImportAnaEnCours(false);
+  };
+  const idAnalyse = (rapport, e, i) => `ana_${String(rapport||"x").replace(/[^\w]/g,"")}_${String(e.echantillon||e.refVin||i).replace(/[^\w.]/g,"_")}`;
+  const appliquerImportAnalyses = async () => {
+    const imp = importAna; if(!imp) return;
+    const sel = imp.lignes.filter(l=>l.inclure);
+    if(!sel.length) return alert("Aucun échantillon sélectionné.");
+    const sansFut = sel.filter(l=>!String(l.futId||"").trim());
+    if(sansFut.length) return alert(`${sansFut.length} échantillon(s) sans fût : indiquez le fût ou décochez la ligne.`);
+    setImportAnaEnCours(true);
+    let pdfId = "";
+    if(imp.joindrePdf && imp.file){
+      if(imp.taille > 730000) alert(`Le PDF fait ${Math.round(imp.taille/1024)} Ko : trop lourd pour être joint (max ~700 Ko). Les analyses sont enregistrées sans le PDF ; compressez-le pour pouvoir le joindre.`);
+      else {
+        try {
+          const base64 = await lireFichierBase64(imp.file);
+          pdfId = `pdf_ana_${String(imp.rapport||Date.now()).replace(/[^\w]/g,"")}`;
+          const pdfDoc = {id:pdfId, campagne:String(campagneAnneeDe(imp.date)||""), nom:`Bulletin ${imp.labo} n°${imp.rapport||"?"} du ${fmt(imp.date)}`, base64, dateUpload:new Date().toISOString(),
+            categorie:"analyses_labo", typeDoc:"bulletin_analyse", fournisseur:imp.labo||"", dateFacture:imp.date, rapport:imp.rapport||"", nbEchantillons:sel.length, typeAnalyse:[...new Set(sel.map(l=>l.e.type).filter(Boolean))].join(", ")};
+          setPdfDocs(prev=>[...prev.filter(p=>p.id!==pdfId), pdfDoc]);
+          await fbSave("pdfDocs", pdfId, pdfDoc);
+        } catch(err){ pdfId=""; alert("Le PDF n'a pas pu être joint ("+(err?.message||err)+"). Les analyses sont tout de même enregistrées."); }
+      }
+    }
+    const docs = sel.map((l,i)=>({id:idAnalyse(imp.rapport,l.e,i), futId:futNormAna(l.futId), refVin:l.e.refVin, designation:l.designation||"", date:imp.date, dateReception:l.e.dateReception||"",
+      labo:imp.labo||"", rapport:imp.rapport||"", echantillon:l.e.echantillon||"", produit:l.e.produit||"", type:l.e.type||"", valeurs:l.e.valeurs||{}, bruts:l.e.bruts||{}, autres:l.e.autres||{},
+      commentaires:l.e.commentaires||[], statutLabo:l.e.statutLabo||null, statutManuel:(l.statut && l.statut!==(l.e.statutLabo||""))?l.statut:null, reanalyseJours:l.e.reanalyseJours||null,
+      statutFaLabo:l.e.statutFa||null, statutFaManuel:(l.statutFa && l.statutFa!==(l.e.statutFa||""))?l.statutFa:null, libelles:l.e.libelles||{},
+      pdfId, source:"import_pdf", importeLe:new Date().toISOString().slice(0,10)}));
+    const ids = new Set(docs.map(d=>d.id));
+    setAnalyses(prev=>[...prev.filter(a=>!ids.has(a.id)), ...docs]);
+    try { await Promise.all(docs.map(saveAnalyse)); } catch(err){ alert("Certaines analyses n'ont pas pu être enregistrées : "+(err?.message||err)); }
+    setAnaCamp(campagneAnneeDe(imp.date)); setImportAna(null); setImportAnaEnCours(false);
+  };
+  const enregistrerAnalyseManuelle = () => {
+    const f = anaForm;
+    if(!f.futId) return alert("Choisissez le fût ou la cuve analysé(e).");
+    if(!f.date) return alert("Indiquez la date de l'analyse.");
+    const valeurs = {}, bruts = {};
+    PARAMS_ANALYSE.forEach(p=>{ const raw=String(f[p.k]??"").trim(); if(!raw) return; const v=lireValeurAnalyse(raw); if(v){ valeurs[p.k]=v.num; if(v.inf||v.sup) bruts[p.k]=v.brut; } });
+    if(!Object.keys(valeurs).length && !f.statut && !f.statutFa) return alert("Saisissez au moins une valeur ou un statut (malo / FA).");
+    const a = {id:`ana_man_${Date.now()}`, futId:f.futId, refVin:"", designation:"", date:f.date, dateReception:"", labo:f.labo.trim(), rapport:f.rapport.trim(), echantillon:"", produit:"", type:(f.type||"").trim()||"Saisie manuelle",
+      valeurs, bruts, libelles:{}, commentaires:f.commentaire.trim()?[f.commentaire.trim()]:[], statutLabo:null, statutManuel:f.statut||null, statutFaLabo:null, statutFaManuel:f.statutFa||null, reanalyseJours:null, pdfId:"", source:"manuel"};
+    setAnalyses(prev=>[...prev, a]); saveAnalyse(a);
+    setAnaForm(ANA_FORM_VIDE); setShowSaisieAna(false); setAnaCamp(campagneAnneeDe(a.date));
+  };
+  const supprimerAnalyse = (a) => {
+    if(!window.confirm(`Supprimer l'analyse du ${fmt(a.date)} (${nomContenantAna(a.futId)}) ?`)) return;
+    setAnalyses(prev=>prev.filter(x=>x.id!==a.id)); deleteAnalyseFb(a.id);
+  };
+  const supprimerBulletin = (pdf) => {
+    const liees = analyses.filter(a=>a.pdfId===pdf.id || (pdf.rapport && a.rapport===pdf.rapport));
+    if(!window.confirm(`Supprimer le bulletin « ${pdf.nom} » et ses ${liees.length} analyse(s) ?`)) return;
+    const ids = new Set(liees.map(a=>a.id));
+    setAnalyses(prev=>prev.filter(a=>!ids.has(a.id))); liees.forEach(a=>deleteAnalyseFb(a.id));
+    setPdfDocs(prev=>prev.filter(p=>p.id!==pdf.id)); fbDelete("pdfDocs", pdf.id);
+  };
+  const changerStatutAnalyse = (a, st, quoi="malo") => {
+    const maj = quoi==="fa" ? {...a, statutFaManuel: st && st!==a.statutFaLabo ? st : null} : {...a, statutManuel: st && st!==a.statutLabo ? st : null};
+    setAnalyses(prev=>prev.map(x=>x.id===a.id?maj:x)); saveAnalyse(maj);
+  };
+  const enregistrerSeuilsAna = (ch) => { const r={...seuilsAna, ...ch, id:"seuils"}; setReglagesAnalyses(prev=>[...prev.filter(x=>x.id!=="seuils"), r]); fbSave("reglagesAnalyses","seuils",r); };
   // Notes du vin actuellement dans le fût
   const estNoteVinActuel = (d) => !!campagneDeNote(d)?.actuelle;
   const notesForFut = (futId) => campagnesDuFut(futId).find(c=>c.actuelle)?.notes || [];
@@ -3723,7 +4079,7 @@ export default function App() {
       const [{default: JSZip}, {jsPDF}, autoTableMod] = await Promise.all([import("jszip"), import("jspdf"), import("jspdf-autotable")]);
       const autoTable = autoTableMod.default || autoTableMod.autoTable;
       const res = await construireDossierAuditBio(
-        {traitements, biodynamies, amendements, vendanges, mouvements, assemblages, tirages, pdfDocs, pdfFactures, parcelles, cuvesCuverie, stockProduits, apportsParcelles, surfacesExploitees},
+        {traitements, biodynamies, amendements, vendanges, mouvements, assemblages, tirages, pdfDocs, pdfFactures, parcelles, cuvesCuverie, stockProduits, apportsParcelles, surfacesExploitees, analyses},
         auditDebut, auditFin, {JSZip, jsPDF, autoTable});
       const url = URL.createObjectURL(res.blob);
       const a = document.createElement("a"); a.href = url; a.download = res.nomFichier; document.body.appendChild(a); a.click(); a.remove();
@@ -3774,6 +4130,8 @@ export default function App() {
             <div style={{display:"flex",alignItems:"center",gap:"5px"}}>
               {hasNotes && t.statut!=="vide" && <span style={{fontSize:"10px",color:apc.color,fontWeight:600}} title="Note du vin actuel">{ng?.toFixed(1)}*</span>}
               {(()=>{ const nm=noteMoyenneFut(t.id); return nm ? <span title={`Moyennes du fût (${nm.nbCampagnes} campagne(s)) — Note G ${nm.moy.toFixed(2)}${rangsPalmares[t.id]?.moy?` (${rangsPalmares[t.id].moy.rang}e/${rangsPalmares[t.id].moy.total})`:""} · Boisé ${nm.boise!=null?nm.boise.toFixed(2):"-"} · Longueur ${nm.longueur!=null?nm.longueur.toFixed(2):"-"}`} style={{fontSize:"9px",background:"#fff",border:`1px solid ${couleurNote(nm.moy)}`,color:couleurNote(nm.moy),borderRadius:"8px",padding:"0 5px",fontWeight:700,fontFamily:"monospace"}}>Ø{nm.moy.toFixed(1)}</span> : null; })()}
+              {(()=>{ const a=derniereAnalyseActuelle(t.id, estAnaMalo); const st=a&&statutMaloDe(a); if(!st) return null; const m=STATUTS_MALO[st]; return <span title={`Malo : ${m.lbl} — analyse du ${fmt(a.date)}${a.valeurs?.malique!=null?`, acide malique ${fmtValAna(a,"malique")} g/L`:""}`} style={{fontSize:"9px",background:m.bg,color:m.c,borderRadius:"8px",padding:"0 5px",fontWeight:600,whiteSpace:"nowrap"}}>{m.ic} malo</span>; })()}
+              {(()=>{ const a=derniereAnalyseActuelle(t.id, estAnaFa); const st=a&&statutFaDe(a); if(!st) return null; const m=STATUTS_FA[st]; return <span title={`Fermentation alcoolique : ${m.lbl} — analyse du ${fmt(a.date)}${a.valeurs?.sucres!=null?`, sucres ${fmtValAna(a,"sucres")} g/L`:""}`} style={{fontSize:"9px",background:m.bg,color:m.c,borderRadius:"8px",padding:"0 5px",fontWeight:600,whiteSpace:"nowrap"}}>{m.ic} FA</span>; })()}
               {(parseFloat(t.volumeRI)||0)>0&&<span style={{fontSize:"9px",background:t.appellation==="ri"?"#1a7a40":"#8B0000",color:"#fff",fontFamily:"monospace",borderRadius:"3px",padding:"1px 4px",marginRight:"3px",fontWeight:600}}>{t.appellation==="ri"?"AOC":"RI"}</span>}
               <span style={{fontSize:"11px",fontWeight:600,color:p<20?"#cc2222":p>90?"#1a7a40":apc.color}}>{t.contenuActuel}L</span>
             </div>
@@ -3863,13 +4221,14 @@ export default function App() {
   const VinsSuccessifs = ({futId}) => {
     const camps = [...campagnesDuFut(futId)].reverse();
     const tFut = tonneaux.find(x=>x.id===futId);
-    if(!camps.length || camps.every(c=>!c.notes.length && !c.debut && !c.fin && !c.actuelle))
-      return <div style={{color:"#8a7248",fontSize:"13px",padding:"8px 0"}}>Aucune campagne ni note de dégustation pour ce fût.</div>;
+    if(!camps.length || camps.every(c=>!c.notes.length && !c.debut && !c.fin && !c.actuelle && !analysesCampagneFut(futId,c).length))
+      return <div style={{color:"#8a7248",fontSize:"13px",padding:"8px 0"}}>Aucune campagne, note de dégustation ni analyse pour ce fût.</div>;
+    const nbAnaFut = camps.reduce((x,c)=>x+analysesCampagneFut(futId,c).length,0);
     const coulNote = (v) => v>=4?"#1a7a40":v>=3?"#8B7355":v?"#cc6622":"#9a8870";
     return (
       <div style={{display:"grid",gap:"12px"}}>
         <div style={{fontSize:"11px",color:"#9a8870"}}>
-          Une campagne = un vin dans le fût, du remplissage jusqu'à sa sortie (assemblage, tirage, soutirage ou vidange). {camps.length} campagne(s) · {camps.reduce((x,c)=>x+c.notes.length,0)} note(s){(()=>{ const nm=noteMoyenneFut(futId); return nm?<> · <b style={{color:couleurNote(nm.moy)}}>note moyenne du fût {nm.moy.toFixed(2)}/5</b></>:null; })()}.
+          Une campagne = un vin dans le fût, du remplissage jusqu'à sa sortie (assemblage, tirage, soutirage ou vidange). {camps.length} campagne(s) · {camps.reduce((x,c)=>x+c.notes.length,0)} note(s){nbAnaFut>0?` · ${nbAnaFut} analyse(s)`:""}{(()=>{ const nm=noteMoyenneFut(futId); return nm?<> · <b style={{color:couleurNote(nm.moy)}}>note moyenne du fût {nm.moy.toFixed(2)}/5</b></>:null; })()}.
         </div>
         {camps.map((c,i)=>{
           const sessionsC = [...new Set(c.notes.map(n=>n.session))];
@@ -3917,6 +4276,46 @@ export default function App() {
                       );
                     })}
               </div>
+              {(()=>{
+                const as = analysesCampagneFut(futId, c); if(!as.length) return null;
+                const ks = clesParams(as); const ip = (k) => infoParam(k, as.find(a=>a.libelles?.[k]));
+                const mal = as.filter(estAnaMalo), fa = as.filter(estAnaFa);
+                const nb = (k) => as.filter(a=>a.valeurs?.[k]!=null).length;
+                const kc = nb("malique")>=2 ? "malique" : nb("sucres")>=2 ? "sucres" : nb("densite")>=2 ? "densite" : nb("av")>=2 ? "av" : null;
+                return (
+                  <div style={{marginTop:"10px",borderTop:"0.5px solid #e0d4bc",paddingTop:"8px"}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"8px",flexWrap:"wrap",marginBottom:"4px"}}>
+                      <div style={{fontSize:"11px",color:"#185FA5",fontWeight:600,display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap"}}>🧪 Analyses ({as.length})
+                        {mal.length>0&&<BadgeMalo st={statutMaloDe(mal[mal.length-1])} prefixe="Malo" title={`Dernière analyse (${fmt(mal[mal.length-1].date)}) — ${sourceStatutMalo(mal[mal.length-1])}`} petit/>}
+                        {fa.length>0&&<BadgeMalo st={statutFaDe(fa[fa.length-1])} statuts={STATUTS_FA} prefixe="FA" title={`Dernière analyse (${fmt(fa[fa.length-1].date)}) — ${sourceStatutFa(fa[fa.length-1])}`} petit/>}
+                      </div>
+                      {kc&&<div style={{display:"flex",alignItems:"center",gap:"4px",fontSize:"9px",color:"#9a8870"}}>{ip(kc).court}<CourbeMalique liste={as} k={kc}/></div>}
+                    </div>
+                    <div style={{overflowX:"auto"}}>
+                    <table style={{width:"100%",borderCollapse:"collapse",fontSize:"11px"}}>
+                      <thead><tr style={{color:"#8a7248"}}>
+                        {["Date","Labo / type",...ks.map(k=>ip(k).court),...(mal.length?["Malo"]:[]),...(fa.length?["FA"]:[]),""].map((h,j)=><th key={j} style={{textAlign:"left",fontWeight:600,padding:"3px 5px",fontSize:"10px",whiteSpace:"nowrap"}}>{h}</th>)}
+                      </tr></thead>
+                      <tbody>
+                        {as.map(a=>{ const al=alertesAnalyse(a); const pdf=a.pdfId&&pdfDocs.find(p=>p.id===a.pdfId); return (
+                          <tr key={a.id} style={{borderTop:"0.5px solid #eee4d0"}}>
+                            <td style={{padding:"3px 5px",whiteSpace:"nowrap"}}>{fmt(a.date)}</td>
+                            <td style={{padding:"3px 5px",color:"#7a6840"}}>{a.labo||"-"}{a.rapport?` n°${a.rapport}`:""}{a.type?<div style={{fontSize:"9px",color:"#9a8870"}}>{a.type}</div>:null}</td>
+                            {ks.map(k=>{ const x=al.some(z=>z.k===k); return <td key={k} style={{padding:"3px 5px",fontFamily:"monospace",color:x?"#b03a2e":"#2C3E50",fontWeight:x?700:400}}>{fmtValAna(a,k)}</td>; })}
+                            {mal.length>0&&<td style={{padding:"3px 5px"}}>{estAnaMalo(a)?<BadgeMalo st={statutMaloDe(a)} title={sourceStatutMalo(a)} petit/>:null}</td>}
+                            {fa.length>0&&<td style={{padding:"3px 5px"}}>{estAnaFa(a)?<BadgeMalo st={statutFaDe(a)} statuts={STATUTS_FA} title={sourceStatutFa(a)} petit/>:null}</td>}
+                            <td style={{padding:"3px 5px"}}>{pdf?<button type="button" onClick={()=>openPdf(pdf)} style={{background:"none",border:"none",cursor:"pointer",fontSize:"12px",padding:0}} title="Ouvrir le bulletin du labo">📄</button>:null}</td>
+                          </tr>
+                        ); })}
+                      </tbody>
+                    </table>
+                    </div>
+                    {as.filter(a=>(a.commentaires||[]).length).map(a=>(
+                      <div key={a.id} style={{fontSize:"10px",color:"#7a6840",marginTop:"3px",lineHeight:1.4}}><b>{fmt(a.date)} :</b> {a.commentaires.join(" — ")}</div>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           );
         })}
@@ -4069,7 +4468,7 @@ export default function App() {
       {/* NAV */}
       <nav style={{...s.nav, flexWrap:"nowrap", overflowX:"auto", WebkitOverflowScrolling:"touch"}} className="nav-scroll">
         <div style={s.brand}>Nowack</div>
-        {[["dashboard","Accueil"],["parcelles","Parcelles"],["vigne","Traitements"],["vendanges","Vendanges"],["rendement","Rendement"],["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["degustations","Dégustation"],["assemblage","Assemblage"],["tirages","Tirage"],["stock","Stock"]].map(([v,l])=>(
+        {[["dashboard","Accueil"],["parcelles","Parcelles"],["vigne","Traitements"],["vendanges","Vendanges"],["rendement","Rendement"],["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["degustations","Dégustation"],["analyses","Analyses"],["assemblage","Assemblage"],["tirages","Tirage"],["stock","Stock"]].map(([v,l])=>(
           <button key={v} style={s.navBtn(view===v)} onClick={()=>{setView(v);refreshFromFirebase();}}>{l}</button>
         ))}
         <div style={{flex:1}}/>
@@ -6065,6 +6464,416 @@ export default function App() {
         })()}
 
         {/* -- DÉGUSTATIONS (vue globale) -- */}
+        {view==="analyses" && (()=>{
+          const campEnCours = vendangeEnCours();
+          const annees = [...new Set([campEnCours, ...analyses.map(a=>campagneAnneeDe(a.date)).filter(Boolean)])].sort((a,b)=>b-a);
+          const camp = anaCamp || campEnCours;
+          const auj = new Date().toISOString().slice(0,10);
+          const listeC = analyses.filter(a=>campagneAnneeDe(a.date)===camp).sort(triDateAna);
+          const paramsC = clesParams(listeC);
+          const infoP = (k) => infoParam(k, listeC.find(a=>a.libelles?.[k]));
+          // ---- Types de suivi : proposés d'après les analyses présentes dans la campagne ----
+          const aSucres = listeC.some(a=>a.valeurs?.sucres!=null), aSo2l = listeC.some(a=>a.valeurs?.so2l!=null);
+          const SUIVIS = {
+            malo: {lbl:"Malo", titre:"Fermentation malolactique", k:"malique", estConcerne:estAnaMalo, classe:statutMaloDe, classes:STATUTS_MALO, source:sourceStatutMalo, fini:"terminee"},
+            fa:   {lbl:"FA", titre:"Fermentation alcoolique", k:aSucres?"sucres":"densite", estConcerne:estAnaFa, classe:statutFaDe, classes:STATUTS_FA, source:sourceStatutFa, fini:"terminee"},
+            av:   {lbl:"Volatile", titre:"Acidité volatile", k:"av", estConcerne:a=>a.valeurs?.av!=null,
+                   classe:a=>a.valeurs.av>=seuilsAna.avMax?"alerte":a.valeurs.av>=seuilsAna.avVigilance?"vigilance":"normale",
+                   classes:{normale:{lbl:`Normale (< ${seuilsAna.avVigilance})`,ic:"🟢",c:"#1a7a40",bg:"#e2f2e6"}, vigilance:{lbl:`Vigilance (≥ ${seuilsAna.avVigilance})`,ic:"🟠",c:"#a0520a",bg:"#fbe6d0"}, alerte:{lbl:`Alerte (≥ ${seuilsAna.avMax})`,ic:"🔴",c:"#b03a2e",bg:"#fbe9e7"}},
+                   source:()=>`seuils : vigilance ${seuilsAna.avVigilance}, alerte ${seuilsAna.avMax}`, fini:null},
+            so2:  {lbl:"SO₂", titre:"SO₂ libre / total", k:aSo2l?"so2l":"so2t", estConcerne:a=>a.valeurs?.so2t!=null||a.valeurs?.so2l!=null,
+                   classe:a=>{ const v=a.valeurs; if(v.so2l!=null && v.so2l<seuilsAna.so2lMin) return "bas"; if(v.so2t!=null && v.so2t>=seuilsAna.so2tMax) return "eleve"; return "correct"; },
+                   classes:{bas:{lbl:`SO₂ libre bas (< ${seuilsAna.so2lMin})`,ic:"🟠",c:"#a0520a",bg:"#fbe6d0"}, correct:{lbl:"Correct",ic:"🟢",c:"#1a7a40",bg:"#e2f2e6"}, eleve:{lbl:`SO₂ total élevé (≥ ${seuilsAna.so2tMax})`,ic:"🔴",c:"#b03a2e",bg:"#fbe9e7"}},
+                   source:()=>`seuils : SO₂ libre < ${seuilsAna.so2lMin}, SO₂ total ≥ ${seuilsAna.so2tMax}`, fini:null},
+          };
+          const dispos = Object.keys(SUIVIS).filter(m=>listeC.some(SUIVIS[m].estConcerne));
+          // Suivi par défaut : d'après le type du dernier bulletin (« Bilan Malo », « Suivi FA »…)
+          const typeDernier = [...listeC].reverse().find(a=>a.type && a.type!=="Saisie manuelle")?.type || "";
+          const modeAuto = (/malo/i.test(typeDernier) && dispos.includes("malo")) ? "malo"
+            : (/\bFA\b|alcoolique|sucre|densit/i.test(typeDernier) && dispos.includes("fa")) ? "fa"
+            : (/volatil/i.test(typeDernier) && dispos.includes("av")) ? "av"
+            : (/SO2|sulf/i.test(typeDernier) && dispos.includes("so2")) ? "so2"
+            : (dispos[0] || (paramsC[0] ? `p:${paramsC[0]}` : "malo"));
+          const modeValide = (m) => !!m && (dispos.includes(m) || (m.startsWith("p:") && paramsC.includes(m.slice(2))));
+          const mode = modeValide(anaMode) ? anaMode : modeAuto;
+          const S = SUIVIS[mode] || (()=>{ const k=mode.slice(2); const ip=infoP(k); return {lbl:ip.court, titre:ip.lbl, k, estConcerne:a=>a.valeurs?.[k]!=null, classe:()=>null, classes:{}, source:()=>"", fini:null}; })();
+          const avecClasses = Object.keys(S.classes).length>0;
+          const ipS = infoP(S.k);
+          const valSuivie = (a) => mode==="so2" && a.valeurs?.so2l!=null && a.valeurs?.so2t!=null ? `${fmtValAna(a,"so2l")} / ${fmtValAna(a,"so2t")}` : fmtValAna(a, S.k);
+          // ---- Une ligne par fût ayant ce type d'analyse ----
+          const listeS = listeC.filter(S.estConcerne);
+          const parFut = {};
+          listeS.forEach(a=>{ (parFut[a.futId] ||= []).push(a); });
+          const dates = [...new Set(listeS.map(a=>String(a.date).slice(0,10)))].sort();
+          const lignes = Object.entries(parFut).map(([futId, as])=>{
+            const der = as[as.length-1];
+            const st = avecClasses ? S.classe(der) : null;
+            const t = tonneaux.find(x=>x.id===futId);
+            const c = campagneAnalyse(der);
+            const re = (S.fini==null || st!==S.fini) ? dateReanalyse(der) : null;
+            return {futId, as, der, st, t, vin: c?.identifie ? c.nom : (der.designation || c?.nom || ""), al:alertesAnalyse(der), re};
+          });
+          const compte = (k) => lignes.filter(l=>(l.st||"inconnu")===k).length;
+          const q = anaRecherche.trim().toLowerCase();
+          const visibles = lignes.filter(l=>{
+            if(avecClasses && anaFiltreStatut && (l.st||"inconnu")!==anaFiltreStatut) return false;
+            if(anaAlertesSeul && !l.al.length && !(l.re && l.re<=auj)) return false;
+            if(anaPleins && (!l.t || futEstVide(l.t))) return false;
+            if(q && !`${l.futId} ${nomContenantAna(l.futId)} ${l.vin} ${l.der.designation||""} ${l.der.refVin||""}`.toLowerCase().includes(q)) return false;
+            return true;
+          });
+          const ordreSt = Object.fromEntries(Object.keys(S.classes).map((k,i)=>[k,i]));
+          const vNum = (l,k) => l.der.valeurs?.[k] ?? -1;
+          const tri = anaTri==="malique" ? "valeur" : (anaTri==="statut" && !avecClasses ? "fut" : anaTri);
+          visibles.sort((a,b)=> tri==="valeur" ? vNum(b,S.k)-vNum(a,S.k)
+            : tri==="av" ? vNum(b,"av")-vNum(a,"av")
+            : tri==="statut" ? ((ordreSt[a.st]??-1)-(ordreSt[b.st]??-1)) || numFutTri(a.futId)-numFutTri(b.futId)
+            : numFutTri(a.futId)-numFutTri(b.futId) || String(a.futId).localeCompare(String(b.futId)));
+          const futsVisibles = new Set(visibles.map(l=>l.futId));
+          // Liste complète / export : mêmes filtres de recherche, sans tenir compte du type de suivi
+          const filtreListe = (a) => { const t=tonneaux.find(x=>x.id===a.futId); if(anaPleins && (!t || futEstVide(t))) return false;
+            return !q || `${a.futId} ${nomContenantAna(a.futId)} ${a.designation||""} ${a.refVin||""} ${campagneAnalyse(a)?.nom||""}`.toLowerCase().includes(q); };
+          // Autres valeurs de la dernière analyse (colonnes adaptées à ce que le labo a mesuré)
+          const exclus = mode==="so2" ? ["so2l","so2t"] : [S.k];
+          const colsDer = paramsC.filter(k=>!exclus.includes(k) && lignes.some(l=>l.der.valeurs?.[k]!=null)).slice(0,6);
+          const valsS = lignes.map(l=>l.der.valeurs?.[S.k]).filter(v=>v!=null);
+          const bulletins = pdfDocs.filter(p=>p.categorie==="analyses_labo" && String(p.campagne)===String(camp)).sort((a,b)=>String(b.dateFacture||"").localeCompare(String(a.dateFacture||"")));
+          const nbAlertes = lignes.filter(l=>l.al.length || (l.re && l.re<=auj)).length;
+          const ouvrirFut = (futId) => { if(tonneaux.some(t=>t.id===futId)){ setSelectedFut(futId); setView("fiche"); setFicheTab("degustations"); } };
+          const aMaloC = dispos.includes("malo"), aFaC = dispos.includes("fa");
+          const exporterCsvAnalyses = () => telechargerCSV(`analyses_campagne_${camp}.csv`, [
+            ["fut","vin","date","labo","rapport","type","echantillon","ref_labo", ...paramsC.map(k=>{ const ip=infoP(k); return ip.lbl+(ip.u?` (${ip.u})`:""); }), "statut_malo","statut_FA","commentaires"],
+            ...listeC.filter(filtreListe).map(a=>[nomContenantAna(a.futId), campagneAnalyse(a)?.nom||a.designation||"", a.date, a.labo, a.rapport, a.type||"", a.echantillon, a.refVin,
+              ...paramsC.map(k=>a.bruts?.[k] || (a.valeurs?.[k]!=null?String(a.valeurs[k]).replace(".",","):"")),
+              STATUTS_MALO[statutMaloDe(a)]?.lbl||"", STATUTS_FA[statutFaDe(a)]?.lbl||"", (a.commentaires||[]).join(" | ")])]);
+          const th = (h, extra={}) => <th key={extra.k||(typeof h==="string"?h:"")} style={{textAlign:"left",padding:"7px 8px",fontSize:"10px",letterSpacing:"0.05em",textTransform:"uppercase",color:"#8a7248",fontWeight:600,whiteSpace:"nowrap",...extra.style}} title={extra.title}>{h}</th>;
+          const chip = (k, lbl, n, m, actif, onClick) => (
+            <button key={k||"tous"} type="button" onClick={onClick||(()=>{ setAnaFiltreStatut(k); setAnaAlertesSeul(false); })}
+              style={{border:`1.5px solid ${(actif!==undefined?actif:(anaFiltreStatut===k&&!anaAlertesSeul))?m.c:"transparent"}`,background:m.bg,color:m.c,borderRadius:"8px",padding:"6px 14px",cursor:"pointer",textAlign:"left",minWidth:"86px"}}>
+              <div style={{fontSize:"20px",fontWeight:700,fontFamily:"monospace",lineHeight:1.1}}>{n}</div>
+              <div style={{fontSize:"11px",whiteSpace:"nowrap"}}>{m.ic} {lbl}</div>
+            </button>
+          );
+          const choisirMode = (m) => { setAnaMode(m); setAnaFiltreStatut(""); setAnaAlertesSeul(false); };
+          return (
+            <div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",flexWrap:"wrap",gap:"10px",marginBottom:"14px"}}>
+                <div>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"20px",color:"#2C3E50"}}>🧪 Analyses des vins</div>
+                  <div style={{fontSize:"12px",color:"#7a6840"}}>Campagne {camp} : {listeC.length} analyse(s) · {new Set(listeC.map(a=>a.futId)).size} fût(s) / cuve(s) analysé(s) · {bulletins.length} bulletin(s)</div>
+                </div>
+                <div style={{display:"flex",gap:"8px",flexWrap:"wrap",alignItems:"center",justifyContent:"flex-end"}}>
+                  <select style={{...s.sel,width:"auto"}} value={camp} onChange={e=>{ setAnaCamp(parseInt(e.target.value)); setAnaFiltreStatut(""); }}>
+                    {annees.map(a=><option key={a} value={a}>Campagne {a}{a===campEnCours?" (en cours)":""}</option>)}
+                  </select>
+                  <label style={{...s.btn,display:"inline-flex",alignItems:"center",gap:"6px",opacity:importAnaEnCours?0.6:1,cursor:importAnaEnCours?"wait":"pointer"}}>
+                    {importAnaEnCours?"Lecture du PDF…":"↑ Importer un bulletin (PDF)"}
+                    <input type="file" accept="application/pdf,.pdf" style={{display:"none"}} disabled={importAnaEnCours} onChange={e=>{ const f=e.target.files?.[0]; e.target.value=""; importerBulletinAnalyses(f); }}/>
+                  </label>
+                  <button type="button" style={{...s.ghost,...(showSaisieAna?{borderColor:"#185FA5",color:"#185FA5"}:{})}} onClick={()=>{setShowSaisieAna(v=>!v);setShowSeuilsAna(false);}}>+ Saisie manuelle</button>
+                  <button type="button" style={{...s.ghost,...(showSeuilsAna?{borderColor:"#8B7355",color:"#5a4a30"}:{})}} onClick={()=>{setShowSeuilsAna(v=>!v);setShowSaisieAna(false);}}>⚙ Seuils d'alerte</button>
+                  <button type="button" style={s.ghost} onClick={exporterCsvAnalyses} disabled={!listeC.length}>Exporter (CSV)</button>
+                </div>
+              </div>
+
+              {showSeuilsAna&&(
+                <div style={{...s.card,marginBottom:"14px",borderLeft:"3px solid #8B7355"}}>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50",marginBottom:"10px"}}>Seuils d'alerte et de fin de fermentation</div>
+                  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))",gap:"12px"}}>
+                    {[["avVigilance","Volatile : vigilance ≥ (g H₂SO₄/L)","0.01"],["avMax","Volatile : alerte ≥ (g H₂SO₄/L)","0.01"],["so2lMin","SO₂ libre bas < (mg/L)","1"],["so2tMax","SO₂ total élevé ≥ (mg/L)","1"],["phMin","Alerte pH <","0.01"],
+                      ["maloFinie","Malo terminée si malique ≤ (g/L)","0.1"],["sucresFinFa","FA terminée si sucres ≤ (g/L)","0.1"]].map(([k,l,st])=>(
+                      <div key={k+"_"+seuilsAna[k]}><label style={s.lbl}>{l}</label>
+                        <input type="number" step={st} style={s.inp} defaultValue={seuilsAna[k]} onBlur={e=>{ const v=parseFloat(String(e.target.value).replace(",",".")); if(!isNaN(v) && v!==seuilsAna[k]) enregistrerSeuilsAna({[k]:v}); }}/></div>
+                    ))}
+                  </div>
+                  <div style={{fontSize:"11px",color:"#9a8870",marginTop:"8px",lineHeight:1.5}}>Le statut écrit par le labo (malo ou FA) est toujours prioritaire. Sans commentaire du labo, la malo est considérée comme terminée quand l'acide malique est sous son seuil (ou « &lt;0.2 »), et la FA quand les sucres sont sous le leur. Les commentaires du labo qui signalent un problème (volatile élevée, pH trop bas…) sont aussi remontés en alerte.</div>
+                </div>
+              )}
+
+              {showSaisieAna&&(
+                <div style={{...s.card,marginBottom:"14px",borderLeft:"3px solid #185FA5"}}>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50",marginBottom:"10px"}}>Saisie manuelle d'une analyse <span style={{fontSize:"11px",color:"#9a8870"}}>(ne remplissez que ce qui a été mesuré)</span></div>
+                  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:"10px"}}>
+                    <div><label style={s.lbl}>Fût / cuve</label>
+                      <select style={s.sel} value={anaForm.futId} onChange={e=>setAnaForm(f=>({...f,futId:e.target.value}))}>
+                        <option value="">— choisir —</option>
+                        <optgroup label="Fûts">{[...tonneaux].sort((a,b)=>numFutTri(a.id)-numFutTri(b.id)).map(t=><option key={t.id} value={t.id}>{t.id}{t.denomination?` — ${t.denomination}`:""}</option>)}</optgroup>
+                        {cuvesCuverie.length>0&&<optgroup label="Cuves">{cuvesCuverie.map(c=><option key={c.id} value={"cuve_"+c.id}>{c.nom||c.id}</option>)}</optgroup>}
+                      </select></div>
+                    <div><label style={s.lbl}>Date</label><input type="date" style={s.inp} value={anaForm.date} onChange={e=>setAnaForm(f=>({...f,date:e.target.value}))}/></div>
+                    <div><label style={s.lbl}>Laboratoire</label><input style={s.inp} value={anaForm.labo} placeholder="IOC Épernay, chai…" onChange={e=>setAnaForm(f=>({...f,labo:e.target.value}))}/></div>
+                    <div><label style={s.lbl}>Type d'analyse</label><input style={s.inp} value={anaForm.type} placeholder="Suivi FA, Bilan Malo…" onChange={e=>setAnaForm(f=>({...f,type:e.target.value}))}/></div>
+                    {PARAMS_ANALYSE.map(p=>(
+                      <div key={p.k}><label style={s.lbl}>{p.lbl}{p.u?` (${p.u})`:""}</label>
+                        <input style={s.inp} inputMode="decimal" placeholder={p.k==="malique"?"ex. 1,4 ou <0,2":""} value={anaForm[p.k]||""} onChange={e=>setAnaForm(f=>({...f,[p.k]:e.target.value}))}/></div>
+                    ))}
+                    <div><label style={s.lbl}>Malo</label>
+                      <select style={s.sel} value={anaForm.statut} onChange={e=>setAnaForm(f=>({...f,statut:e.target.value}))}>
+                        <option value="">— d'après le malique —</option>
+                        {Object.entries(STATUTS_MALO).map(([k,m])=><option key={k} value={k}>{m.lbl}</option>)}
+                      </select></div>
+                    <div><label style={s.lbl}>Fermentation alcoolique</label>
+                      <select style={s.sel} value={anaForm.statutFa} onChange={e=>setAnaForm(f=>({...f,statutFa:e.target.value}))}>
+                        <option value="">— d'après les sucres —</option>
+                        {Object.entries(STATUTS_FA).map(([k,m])=><option key={k} value={k}>{m.lbl}</option>)}
+                      </select></div>
+                  </div>
+                  <div style={{marginTop:"10px"}}><label style={s.lbl}>Commentaire</label><input style={s.inp} value={anaForm.commentaire} onChange={e=>setAnaForm(f=>({...f,commentaire:e.target.value}))}/></div>
+                  <div style={{display:"flex",gap:"8px",justifyContent:"flex-end",marginTop:"12px"}}>
+                    <button type="button" style={s.ghost} onClick={()=>{setShowSaisieAna(false);setAnaForm(ANA_FORM_VIDE);}}>Annuler</button>
+                    <button type="button" style={s.btn} onClick={enregistrerAnalyseManuelle}>Enregistrer</button>
+                  </div>
+                </div>
+              )}
+
+              {/* Aperçu d'un bulletin avant enregistrement */}
+              {importAna&&(()=>{
+                const imp = importAna;
+                const maj = (key, ch) => setImportAna(x=>({...x, lignes:x.lignes.map(l=>l.key===key?{...l,...ch}:l)}));
+                const nbSel = imp.lignes.filter(l=>l.inclure).length;
+                const connu = (v) => String(v||"").startsWith("cuve_") || tonneaux.some(t=>cleFut(t.id)===cleFut(v));
+                const inconnus = imp.lignes.filter(l=>l.inclure && !connu(l.futId)).length;
+                const pseudo = imp.lignes.map(l=>({valeurs:l.e.valeurs, bruts:l.e.bruts, libelles:l.e.libelles, statutLabo:l.e.statutLabo, statutFaLabo:l.e.statutFa}));
+                const keysImp = clesParams(pseudo);
+                const ipI = (k) => infoParam(k, pseudo.find(a=>a.libelles?.[k]));
+                const aMalo = pseudo.some(estAnaMalo), aFa = pseudo.some(estAnaFa);
+                const types = [...new Set(imp.lignes.map(l=>l.e.type).filter(Boolean))].join(", ");
+                const tdS = {padding:"5px 6px",borderTop:"0.5px solid #eee4d0",verticalAlign:"top"};
+                return (
+                  <div style={{position:"fixed",inset:0,background:"rgba(30,20,5,0.45)",zIndex:1000,display:"flex",alignItems:"flex-start",justifyContent:"center",padding:"24px 14px",overflow:"auto"}}>
+                    <div style={{...s.card,maxWidth:"1250px",width:"100%"}}>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:"10px",flexWrap:"wrap"}}>
+                        <div>
+                          <div style={{fontFamily:"Georgia,serif",fontSize:"18px",color:"#2C3E50"}}>Aperçu du bulletin d'analyses</div>
+                          <div style={{fontSize:"11px",color:"#9a8870"}}>{imp.nomFichier} · {imp.lignes.length} échantillon(s) lus{types?` · type : ${types}`:""} · paramètres : {keysImp.map(k=>ipI(k).lbl).join(", ")||"aucun"}</div>
+                        </div>
+                        <button type="button" style={s.ghostSm} onClick={()=>setImportAna(null)}>Fermer</button>
+                      </div>
+                      <div style={{display:"flex",gap:"12px",flexWrap:"wrap",margin:"12px 0",alignItems:"flex-end"}}>
+                        <div><label style={s.lbl}>Laboratoire</label><input style={{...s.inp,width:"200px"}} value={imp.labo} onChange={e=>setImportAna(x=>({...x,labo:e.target.value}))}/></div>
+                        <div><label style={s.lbl}>N° de rapport</label><input style={{...s.inp,width:"120px"}} value={imp.rapport} onChange={e=>setImportAna(x=>({...x,rapport:e.target.value}))}/></div>
+                        <div><label style={s.lbl}>Date du rapport</label><input type="date" style={{...s.inp,width:"160px"}} value={imp.date} onChange={e=>setImportAna(x=>({...x,date:e.target.value}))}/></div>
+                        <div style={{fontSize:"12px",color:"#6a5838",paddingBottom:"9px"}}>→ campagne <b>{campagneAnneeDe(imp.date)}</b></div>
+                      </div>
+                      {imp.deja>0&&<div style={{background:"#fff4e0",border:"1px solid #e0c080",borderRadius:"6px",padding:"7px 10px",fontSize:"12px",color:"#7a5200",marginBottom:"8px"}}>Ce bulletin a déjà été importé : ses {imp.deja} analyse(s) seront remplacées.</div>}
+                      {inconnus>0&&<div style={{background:"#fdeee6",border:"1px solid #e8b090",borderRadius:"6px",padding:"7px 10px",fontSize:"12px",color:"#a0520a",marginBottom:"8px"}}>{inconnus} numéro(s) de fût non reconnu(s), en orange : corrigez le numéro (liste des fûts proposée) ou décochez la ligne. Ils peuvent aussi être enregistrés tels quels.</div>}
+                      <datalist id="ana-futs">{tonneaux.map(t=><option key={t.id} value={t.id}>{t.denomination||""}</option>)}{cuvesCuverie.map(c=><option key={c.id} value={"cuve_"+c.id}>{c.nom||""}</option>)}</datalist>
+                      <div style={{maxHeight:"58vh",overflow:"auto",border:"0.5px solid #e0d4bc",borderRadius:"6px"}}>
+                        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                          <thead style={{position:"sticky",top:0,background:"#F0EDE8",zIndex:1}}><tr>
+                            <th style={{padding:"6px"}}><input type="checkbox" checked={nbSel===imp.lignes.length} onChange={e=>setImportAna(x=>({...x,lignes:x.lignes.map(l=>({...l,inclure:e.target.checked}))}))}/></th>
+                            {th("Réf. labo")}{th("Fût")}{th("Vin dans le fût")}
+                            {keysImp.map(k=>th(ipI(k).court,{k:"i"+k,title:ipI(k).lbl+(ipI(k).u?` (${ipI(k).u})`:"")}))}
+                            {aMalo&&th("Malo")}{aFa&&th("FA",{title:"Fermentation alcoolique"})}{th("Commentaire du labo")}
+                          </tr></thead>
+                          <tbody>
+                            {imp.lignes.map((l,li)=>{
+                              const ok = connu(l.futId); const t = tonneaux.find(x=>cleFut(x.id)===cleFut(l.futId));
+                              const a = pseudo[li];
+                              const selStatut = (champ, statuts, deduit) => (
+                                <select value={l[champ]} onChange={e=>maj(l.key,{[champ]:e.target.value})} style={{...s.sel,padding:"3px 4px",fontSize:"11px",width:"118px",background:statuts[l[champ]]?.bg||"#F8F6F2"}}>
+                                  <option value="">{deduit?`— (${deduit})`:"— non indiqué"}</option>
+                                  {Object.entries(statuts).map(([k,m])=><option key={k} value={k}>{m.ic} {m.lbl}</option>)}
+                                </select>
+                              );
+                              return (
+                                <tr key={l.key} style={{opacity:l.inclure?1:0.45}}>
+                                  <td style={{...tdS,textAlign:"center"}}><input type="checkbox" checked={l.inclure} onChange={e=>maj(l.key,{inclure:e.target.checked})}/></td>
+                                  <td style={{...tdS,fontSize:"11px",color:"#6a5838",maxWidth:"170px"}}>{l.e.refVin}<div style={{fontSize:"9px",color:"#9a8870"}}>{l.e.produit}{l.e.echantillon?` · éch. ${l.e.echantillon}`:""}</div></td>
+                                  <td style={tdS}><input list="ana-futs" value={l.futId} onChange={e=>maj(l.key,{futId:e.target.value})} style={{...s.inp,width:"92px",padding:"4px 6px",fontFamily:"monospace",fontWeight:700,background:ok?"#F8F6F2":"#fde3d0",borderColor:ok?"#c8b894":"#e8a070"}}/></td>
+                                  <td style={{...tdS,fontSize:"11px",color:"#6a5838"}}>{t?(campagneAnalyse({futId:t.id,date:imp.date})?.nom||t.denomination||"-"):(String(l.futId).startsWith("cuve_")?nomContenantAna(l.futId):<span style={{color:"#a0520a"}}>fût inconnu</span>)}</td>
+                                  {keysImp.map(k=><td key={k} style={{...tdS,fontFamily:"monospace",whiteSpace:"nowrap"}}>{fmtValAna(a,k)}</td>)}
+                                  {aMalo&&<td style={tdS}>{estAnaMalo(a)?selStatut("statut", STATUTS_MALO, maloFinieParValeur(a)?"terminée d'après le malique":""):<span style={{color:"#c8baa0"}}>·</span>}</td>}
+                                  {aFa&&<td style={tdS}>{estAnaFa(a)?selStatut("statutFa", STATUTS_FA, a.valeurs?.sucres!=null?(faFinieParValeur(a)?"terminée d'après les sucres":"en cours d'après les sucres"):""):<span style={{color:"#c8baa0"}}>·</span>}</td>}
+                                  <td style={{...tdS,fontSize:"10px",color:"#7a6840",maxWidth:"260px"}} title={l.e.commentaires.join("\n")}>{l.e.commentaires.join(" — ").slice(0,140)}{l.e.commentaires.join(" — ").length>140?"…":""}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"10px",flexWrap:"wrap",marginTop:"12px"}}>
+                        <label style={{display:"flex",alignItems:"center",gap:"6px",fontSize:"12px",color:"#6a5838",cursor:"pointer"}}>
+                          <input type="checkbox" checked={imp.joindrePdf} onChange={e=>setImportAna(x=>({...x,joindrePdf:e.target.checked}))}/>
+                          Joindre le PDF du bulletin ({Math.round(imp.taille/1024)} Ko{imp.taille>730000?" : trop lourd, max ~700 Ko":""})
+                        </label>
+                        <div style={{display:"flex",gap:"8px"}}>
+                          <button type="button" style={s.ghost} onClick={()=>setImportAna(null)}>Annuler</button>
+                          <button type="button" style={{...s.btn,opacity:importAnaEnCours?0.6:1}} disabled={importAnaEnCours||!nbSel} onClick={appliquerImportAnalyses}>{importAnaEnCours?"Enregistrement…":`Enregistrer ${nbSel} analyse(s)`}</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {listeC.length===0 ? (
+                <div style={{...s.card,textAlign:"center",padding:"36px 20px",color:"#7a6840"}}>
+                  <div style={{fontSize:"28px",marginBottom:"6px"}}>🧪</div>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"16px",color:"#2C3E50",marginBottom:"6px"}}>Aucune analyse pour la campagne {camp}</div>
+                  <div style={{fontSize:"12px",lineHeight:1.6}}>Importez le bulletin PDF du laboratoire avec « ↑ Importer un bulletin (PDF) » :<br/>les numéros de fût, les valeurs et les commentaires sont lus automatiquement, avec un aperçu avant d'enregistrer.</div>
+                </div>
+              ) : (<>
+                {/* Choix du suivi : s'adapte aux analyses faites dans la campagne */}
+                <div style={{display:"flex",gap:"6px",flexWrap:"wrap",alignItems:"center",marginBottom:"10px"}}>
+                  <span style={{fontSize:"11px",color:"#7a6840",marginRight:"2px"}}>Suivi :</span>
+                  {dispos.map(m=>(
+                    <button key={m} type="button" onClick={()=>choisirMode(m)} title={SUIVIS[m].titre}
+                      style={{padding:"5px 12px",borderRadius:"14px",cursor:"pointer",fontSize:"12px",border:`1px solid ${mode===m?"#8B7355":"#d4c4a0"}`,background:mode===m?"#8B7355":"transparent",color:mode===m?"#fff":"#5a4a30",fontWeight:mode===m?600:400}}>
+                      {SUIVIS[m].titre} <span style={{opacity:0.75,fontSize:"10px"}}>({new Set(listeC.filter(SUIVIS[m].estConcerne).map(a=>a.futId)).size})</span>
+                    </button>
+                  ))}
+                  <select value={mode.startsWith("p:")?mode:""} onChange={e=>e.target.value&&choisirMode(e.target.value)}
+                    style={{...s.sel,width:"auto",padding:"4px 8px",fontSize:"12px",borderRadius:"14px",background:mode.startsWith("p:")?"#8B7355":"#F8F6F2",color:mode.startsWith("p:")?"#fff":"#5a4a30"}}>
+                    <option value="">Autre paramètre…</option>
+                    {paramsC.map(k=><option key={k} value={`p:${k}`}>{infoP(k).lbl}</option>)}
+                  </select>
+                  {!anaMode&&<span style={{fontSize:"10px",color:"#9a8870"}}>choisi d'après le dernier bulletin{typeDernier?` (« ${typeDernier} »)`:""}</span>}
+                </div>
+
+                {/* Résumé : d'après la dernière analyse de chaque fût pour ce suivi */}
+                <div style={{display:"flex",gap:"8px",flexWrap:"wrap",marginBottom:"12px",alignItems:"stretch"}}>
+                  {chip("", "Fûts suivis", lignes.length, {c:"#2C3E50",bg:"#F0EDE8",ic:""})}
+                  {avecClasses ? (<>
+                    {Object.entries(S.classes).map(([k,m])=>compte(k)>0?chip(k, m.lbl, compte(k), m):null)}
+                    {compte("inconnu")>0&&chip("inconnu","Non indiqué",compte("inconnu"),{c:"#9a8870",bg:"#f5f2ec",ic:"·"})}
+                  </>) : valsS.length>0 && (<>
+                    {[["Minimum",Math.min(...valsS)],["Moyenne",valsS.reduce((x,y)=>x+y,0)/valsS.length],["Maximum",Math.max(...valsS)]].map(([l,v])=>(
+                      <div key={l} style={{background:"#F8F6F2",color:"#2C3E50",borderRadius:"8px",padding:"6px 14px",minWidth:"86px"}}>
+                        <div style={{fontSize:"20px",fontWeight:700,fontFamily:"monospace",lineHeight:1.1}}>{fmtValAna({valeurs:{[S.k]:v}},S.k)}</div>
+                        <div style={{fontSize:"11px"}}>{l}{ipS.u?` (${ipS.u})`:""}</div>
+                      </div>
+                    ))}
+                  </>)}
+                  {nbAlertes>0&&chip("alertes", "alerte(s) / à ré-analyser", nbAlertes, {c:"#b03a2e",bg:"#fbe9e7",ic:"⚠"}, anaAlertesSeul, ()=>{ setAnaAlertesSeul(v=>!v); setAnaFiltreStatut(""); })}
+                  <div style={{fontSize:"10px",color:"#9a8870",alignSelf:"flex-end",marginLeft:"4px"}}>{S.titre} · d'après la dernière analyse de chaque fût</div>
+                </div>
+
+                {bulletins.length>0&&(
+                  <div style={{display:"flex",gap:"6px",flexWrap:"wrap",marginBottom:"12px",alignItems:"center"}}>
+                    <span style={{fontSize:"11px",color:"#7a6840"}}>Bulletins :</span>
+                    {bulletins.map(p=>(
+                      <span key={p.id} style={{display:"inline-flex",alignItems:"center",gap:"4px",border:"0.5px solid #d4c4a0",borderRadius:"5px",padding:"2px 4px 2px 8px",fontSize:"11px",background:"#fffdf7"}}>
+                        <button type="button" onClick={()=>openPdf(p)} style={{background:"none",border:"none",cursor:"pointer",color:"#185FA5",fontSize:"11px",padding:0}} title="Ouvrir le PDF">📄 {p.fournisseur?`${p.fournisseur} `:""}n°{p.rapport||"?"} du {fmt(p.dateFacture)}{p.typeAnalyse?` · ${p.typeAnalyse}`:""}</button>
+                        <span style={{color:"#9a8870"}}>({analyses.filter(a=>a.pdfId===p.id).length})</span>
+                        <button type="button" onClick={()=>supprimerBulletin(p)} title="Supprimer ce bulletin et ses analyses" style={{background:"none",border:"none",cursor:"pointer",color:"#b05050",fontSize:"13px",padding:"0 2px"}}>×</button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Filtres */}
+                <div style={{display:"flex",gap:"10px",flexWrap:"wrap",alignItems:"center",marginBottom:"10px"}}>
+                  <div style={{display:"flex",border:"1px solid #c8b894",borderRadius:"6px",overflow:"hidden"}}>
+                    {[["suivi",`Suivi : ${S.lbl}`],["liste","Toutes les analyses"]].map(([k,l])=>(
+                      <button key={k} type="button" onClick={()=>setAnaOnglet(k)} style={{border:"none",padding:"6px 12px",fontSize:"12px",cursor:"pointer",background:anaOnglet===k?"#8B7355":"transparent",color:anaOnglet===k?"#fff":"#5a4a30"}}>{l}</button>
+                    ))}
+                  </div>
+                  <input style={{...s.inp,width:"220px",padding:"6px 10px"}} placeholder="Rechercher un fût, un vin…" value={anaRecherche} onChange={e=>setAnaRecherche(e.target.value)}/>
+                  <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={tri} onChange={e=>setAnaTri(e.target.value)}>
+                    <option value="fut">Trier par n° de fût</option>
+                    {avecClasses&&<option value="statut">Trier par statut</option>}
+                    <option value="valeur">Trier par {ipS.lbl.toLowerCase()} (la plus haute d'abord)</option>
+                    {S.k!=="av"&&<option value="av">Trier par acidité volatile (la plus haute d'abord)</option>}
+                  </select>
+                  <label style={{display:"flex",alignItems:"center",gap:"5px",fontSize:"11px",color:"#7a6840",cursor:"pointer"}}>
+                    <input type="checkbox" checked={anaPleins} onChange={e=>setAnaPleins(e.target.checked)}/> fûts pleins seulement
+                  </label>
+                  <span style={{marginLeft:"auto",fontSize:"11px",color:"#9a8870"}}>{visibles.length} / {lignes.length} affiché(s)</span>
+                </div>
+
+                {anaOnglet==="suivi" ? (<>
+                  <div style={{overflow:"auto",maxHeight:"68vh",border:"0.5px solid #e0d4bc",borderRadius:"8px",background:"#fffdf7"}}>
+                    <table style={{borderCollapse:"collapse",fontSize:"12px",width:"100%"}}>
+                      <thead style={{position:"sticky",top:0,background:"#F0EDE8",zIndex:1}}>
+                        <tr>
+                          {th("Fût")}{th("Vin")}{avecClasses&&th(S.lbl,{k:"statut"})}
+                          {dates.map(d=>th(<span>{mode==="so2"&&aSo2l?"SO₂ L / T":ipS.court}<br/><span style={{fontFamily:"monospace",letterSpacing:0}}>{fmt(d).slice(0,5)}</span></span>,{k:"d"+d,style:{textAlign:"center"},title:`${ipS.lbl}${ipS.u?` (${ipS.u})`:""} — analyse du ${fmt(d)}`}))}
+                          {th("Évolution")}
+                          {colsDer.map(k=>th(infoP(k).court,{k:"c"+k,title:`${infoP(k).lbl}${infoP(k).u?` (${infoP(k).u})`:""} — dernière analyse`}))}
+                          {th("À surveiller")}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibles.map(l=>{
+                          const parDate = {}; l.as.forEach(a=>{ parDate[String(a.date).slice(0,10)] = a; });
+                          return (
+                            <tr key={l.futId} onClick={()=>ouvrirFut(l.futId)} style={{cursor:l.t?"pointer":"default",borderTop:"0.5px solid #eee4d0"}}>
+                              <td style={{padding:"6px 8px",fontFamily:"monospace",fontWeight:700,color:"#8B7355",whiteSpace:"nowrap"}}>
+                                {nomContenantAna(l.futId)}
+                                {l.t&&futEstVide(l.t)&&<span style={{fontSize:"9px",color:"#9a4a4a",marginLeft:"4px",fontWeight:400}}>vide</span>}
+                                {!l.t&&!String(l.futId).startsWith("cuve_")&&<span title="Ce numéro ne correspond à aucun fût enregistré" style={{fontSize:"9px",color:"#a0520a",marginLeft:"4px",fontWeight:400}}>fût inconnu</span>}
+                              </td>
+                              <td style={{padding:"6px 8px",fontSize:"11px",color:"#2C3E50",maxWidth:"200px"}}>{l.vin||"-"}{l.der.designation&&l.der.designation!==l.vin&&<div style={{fontSize:"9px",color:"#9a8870"}}>réf. labo : {l.der.designation}</div>}</td>
+                              {avecClasses&&<td style={{padding:"6px 8px"}}><BadgeMalo st={l.st} statuts={S.classes} title={S.source(l.der)}/></td>}
+                              {dates.map(d=>{
+                                const a = parDate[d];
+                                if(!a) return <td key={d} style={{textAlign:"center",color:"#d4c4a0"}}>·</td>;
+                                const i = l.as.indexOf(a), v = a.valeurs?.[S.k], pv = i>0 ? l.as[i-1].valeurs?.[S.k] : null;
+                                const ec = S.k==="densite" ? 0.0005 : S.k==="so2l"||S.k==="so2t" ? 1 : 0.05;
+                                const fl = v!=null && pv!=null ? (v<pv-ec?"↘":v>pv+ec?"↗":"→") : "";
+                                const m = avecClasses ? S.classes[S.classe(a)] : null;
+                                return <td key={d} title={`${fmt(a.date)} : ${ipS.lbl} ${valSuivie(a)}${m?` — ${m.lbl}`:""}`} style={{textAlign:"center",fontFamily:"monospace",background:m?.bg||"transparent",color:m?.c||"#2C3E50",whiteSpace:"nowrap",padding:"6px 6px"}}>{valSuivie(a)}<span style={{fontSize:"10px",marginLeft:"2px"}}>{fl}</span></td>;
+                              })}
+                              <td style={{padding:"2px 6px"}}><CourbeMalique liste={l.as} k={S.k} w={90} h={26}/></td>
+                              {colsDer.map(k=>{ const al=l.al.some(x=>x.k===k); return <td key={k} style={{padding:"6px 8px",fontFamily:"monospace",textAlign:"right",color:al?"#b03a2e":"#4a3c24",fontWeight:al?700:400,background:al?"#fbe9e7":"transparent"}}>{fmtValAna(l.der,k)}</td>; })}
+                              <td style={{padding:"6px 8px",fontSize:"10px",color:"#b03a2e",maxWidth:"230px"}}>
+                                {l.al.filter(x=>x.k==="labo" || exclus.includes(x.k) || !colsDer.includes(x.k)).map((x,j)=><div key={j}>{x.txt}</div>)}
+                                {l.re&&<div style={{color:l.re<=auj?"#b03a2e":"#7a6840"}}>🔁 à ré-analyser {l.re<=auj?"depuis le":"le"} {fmt(l.re)}</div>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {visibles.length===0&&<tr><td colSpan={5+dates.length+colsDer.length} style={{padding:"16px",textAlign:"center",color:"#9a8870"}}>Aucun fût avec ces critères.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div style={{fontSize:"10px",color:"#9a8870",marginTop:"6px",lineHeight:1.5}}>
+                    {ipS.lbl}{ipS.u?` (${ipS.u})`:""} à chaque analyse (↘ baisse depuis l'analyse précédente), puis les autres valeurs de la dernière analyse. Valeurs en rouge : au-delà des seuils d'alerte (volatile ≥ {seuilsAna.avMax}, SO₂ total ≥ {seuilsAna.so2tMax}, pH &lt; {seuilsAna.phMin}). Cliquez sur un fût pour voir toutes ses analyses, campagne par campagne.
+                  </div>
+                </>) : (
+                  <div style={{overflow:"auto",maxHeight:"68vh",border:"0.5px solid #e0d4bc",borderRadius:"8px",background:"#fffdf7"}}>
+                    <table style={{borderCollapse:"collapse",fontSize:"12px",width:"100%"}}>
+                      <thead style={{position:"sticky",top:0,background:"#F0EDE8",zIndex:1}}><tr>
+                        {th("Date")}{th("Fût")}{th("Vin")}{th("Labo / type")}
+                        {paramsC.map(k=>th(infoP(k).court,{k:"l"+k,title:infoP(k).lbl+(infoP(k).u?` (${infoP(k).u})`:"")}))}
+                        {aMaloC&&th("Malo")}{aFaC&&th("FA",{title:"Fermentation alcoolique"})}{th("Commentaire")}{th("",{k:"act"})}
+                      </tr></thead>
+                      <tbody>
+                        {[...listeC].filter(filtreListe).sort((a,b)=>String(b.date).localeCompare(String(a.date)) || numFutTri(a.futId)-numFutTri(b.futId)).map(a=>{
+                          const al = alertesAnalyse(a); const pdf = a.pdfId && pdfDocs.find(p=>p.id===a.pdfId);
+                          const selSt = (quoi, statuts, st, src) => (
+                            <select value={st||""} title={src} onChange={e=>changerStatutAnalyse(a, e.target.value, quoi)} style={{...s.sel,padding:"3px 4px",fontSize:"11px",width:"122px",background:statuts[st]?.bg||"#F8F6F2"}}>
+                              <option value="">— non indiqué</option>
+                              {Object.entries(statuts).map(([k,m])=><option key={k} value={k}>{m.ic} {m.lbl}</option>)}
+                            </select>
+                          );
+                          return (
+                            <tr key={a.id} style={{borderTop:"0.5px solid #eee4d0",verticalAlign:"top"}}>
+                              <td style={{padding:"5px 8px",whiteSpace:"nowrap"}}>{fmt(a.date)}</td>
+                              <td style={{padding:"5px 8px",fontFamily:"monospace",fontWeight:700,color:"#8B7355",cursor:"pointer"}} onClick={()=>ouvrirFut(a.futId)}>{nomContenantAna(a.futId)}</td>
+                              <td style={{padding:"5px 8px",fontSize:"11px",maxWidth:"180px"}}>{campagneAnalyse(a)?.identifie?campagneAnalyse(a).nom:(a.designation||campagneAnalyse(a)?.nom||"-")}</td>
+                              <td style={{padding:"5px 8px",fontSize:"11px",color:"#7a6840",whiteSpace:"nowrap"}}>{a.labo||"-"}{a.rapport?` n°${a.rapport}`:""}{a.type?<div style={{fontSize:"9px",color:"#9a8870"}}>{a.type}</div>:null}</td>
+                              {paramsC.map(k=>{ const x=al.some(z=>z.k===k); return <td key={k} style={{padding:"5px 8px",fontFamily:"monospace",textAlign:"right",color:x?"#b03a2e":"#4a3c24",fontWeight:x?700:400}}>{fmtValAna(a,k)}</td>; })}
+                              {aMaloC&&<td style={{padding:"5px 8px"}}>{estAnaMalo(a)?selSt("malo", STATUTS_MALO, statutMaloDe(a), sourceStatutMalo(a)):<span style={{color:"#c8baa0"}}>·</span>}</td>}
+                              {aFaC&&<td style={{padding:"5px 8px"}}>{estAnaFa(a)?selSt("fa", STATUTS_FA, statutFaDe(a), sourceStatutFa(a)):<span style={{color:"#c8baa0"}}>·</span>}</td>}
+                              <td style={{padding:"5px 8px",fontSize:"10px",color:"#7a6840",maxWidth:"260px"}} title={(a.commentaires||[]).join("\n")}>{(a.commentaires||[]).join(" — ").slice(0,120)}{(a.commentaires||[]).join(" — ").length>120?"…":""}</td>
+                              <td style={{padding:"5px 8px",whiteSpace:"nowrap"}}>
+                                {pdf&&<button type="button" onClick={()=>openPdf(pdf)} title="Ouvrir le bulletin" style={{background:"none",border:"none",cursor:"pointer",fontSize:"13px"}}>📄</button>}
+                                <button type="button" onClick={()=>supprimerAnalyse(a)} title="Supprimer cette analyse" style={{background:"none",border:"none",cursor:"pointer",color:"#b05050",fontSize:"13px"}}>🗑</button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>)}
+            </div>
+          );
+        })()}
+
         {view==="degustations" && (
           <div style={{display:"grid",gridTemplateColumns:"1fr 280px",gap:"20px",alignItems:"start"}}>
 
@@ -6695,7 +7504,7 @@ export default function App() {
                 {/* Colonne droite - onglets */}
                 <div style={s.card}>
                   <div style={{display:"flex",borderBottom:"1px solid #cfc0a0",marginBottom:"16px",gap:"0"}}>
-                    {[["historique","Historique"],["degustations",`Vins & dégustations (${campagnesDuFut(selectedT.id).length})` ]].map(([tab,lbl])=>(
+                    {[["historique","Historique"],["degustations",`Vins, dégustations & analyses (${campagnesDuFut(selectedT.id).length})` ]].map(([tab,lbl])=>(
                       <button key={tab} style={s.tabBtn(ficheTab===tab)} onClick={()=>setFicheTab(tab)}>{lbl}</button>
                     ))}
                   </div>
