@@ -74,6 +74,16 @@ const fmt = (d) => {
 };
 
 // -- Persistance de la navigation dans l'URL (pour rester sur la meme page apres un rafraichissement) --
+// Menu principal regroupé par étape du travail ; chaque rubrique affiche ses sous-onglets
+const MENU_GROUPES = [
+  {id:"accueil",  lbl:"Accueil",         pages:[["dashboard","Accueil"]]},
+  {id:"vigne",    lbl:"Vigne",           pages:[["parcelles","Parcelles"],["vigne","Traitements"]]},
+  {id:"vendanges",lbl:"Vendanges",       pages:[["vendanges","Vendanges"],["rendement","Rendement"]]},
+  {id:"chai",     lbl:"Chai",            pages:[["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["assemblage","Assemblage"]]},
+  {id:"suivi",    lbl:"Suivi des vins",  pages:[["analyses","Analyses"],["degustations","Dégustation"]]},
+  {id:"tirage",   lbl:"Tirage & Stock",  pages:[["tirages","Tirage"],["stock","Stock"]]},
+];
+const groupeDeVue = (v) => MENU_GROUPES.find(g=>g.pages.some(([x])=>x===(v==="fiche"?"tonneaux":v))) || MENU_GROUPES[0];
 const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche"];
 const getInitialView = () => {
   try {
@@ -4328,6 +4338,8 @@ export default function App() {
   const needsVol    = ["soutirage","ecoulage","perte","remplissage"].includes(mvtForm.type);
 
   const selectedT   = selectedFut ? getTonneau(selectedFut) : null;
+  const groupeActif = groupeDeVue(view);
+  const [menuOuvert, setMenuOuvert] = useState(null);   // rubrique dont le menu déroulant est ouvert
   const selectedP   = selectedT ? Math.round((selectedT.contenuActuel/selectedT.volume)*100) : 0;
   const selectedMvts= selectedT ? mouvements.filter(m=>m.futSource?.includes(selectedT.id)||m.futDest===selectedT.id) : [];
   const futsAvecNotes = tonneaux.filter(t=>notesForFut(t.id).length>0);
@@ -4468,8 +4480,15 @@ export default function App() {
       {/* NAV */}
       <nav style={{...s.nav, flexWrap:"nowrap", overflowX:"auto", WebkitOverflowScrolling:"touch"}} className="nav-scroll">
         <div style={s.brand}>Nowack</div>
-        {[["dashboard","Accueil"],["parcelles","Parcelles"],["vigne","Traitements"],["vendanges","Vendanges"],["rendement","Rendement"],["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["degustations","Dégustation"],["analyses","Analyses"],["assemblage","Assemblage"],["tirages","Tirage"],["stock","Stock"]].map(([v,l])=>(
-          <button key={v} style={s.navBtn(view===v)} onClick={()=>{setView(v);refreshFromFirebase();}}>{l}</button>
+        {MENU_GROUPES.map(g=>(
+          <button key={g.id} style={{...s.navBtn(groupeActif?.id===g.id),whiteSpace:"nowrap",...(menuOuvert?.id===g.id?{color:"#2C3E50"}:{})}}
+            onClick={e=>{
+              if(g.pages.length===1){ setMenuOuvert(null); setView(g.pages[0][0]); refreshFromFirebase(); return; }
+              const r=e.currentTarget.getBoundingClientRect();
+              setMenuOuvert(m=>m?.id===g.id?null:{id:g.id, x:r.left, y:r.bottom});
+            }}>
+            {g.lbl}{g.pages.length>1&&<span style={{fontSize:"9px",marginLeft:"5px",opacity:0.7}}>{menuOuvert?.id===g.id?"▴":"▾"}</span>}
+          </button>
         ))}
         <div style={{flex:1}}/>
         <div style={{display:"flex",gap:"8px",alignItems:"center"}}>
@@ -4479,6 +4498,18 @@ export default function App() {
           </button>
         </div>
       </nav>
+      {/* Menu déroulant de la rubrique (position fixe : la barre de navigation défile horizontalement) */}
+      {menuOuvert&&(()=>{ const g=MENU_GROUPES.find(x=>x.id===menuOuvert.id); if(!g) return null; return (<>
+        <div onClick={()=>setMenuOuvert(null)} style={{position:"fixed",inset:0,zIndex:1500}}/>
+        <div style={{position:"fixed",left:Math.max(8,Math.min(menuOuvert.x, window.innerWidth-230)),top:menuOuvert.y,zIndex:1501,minWidth:"210px",background:"#fffdf7",border:"1px solid #d4c4a0",borderTop:"2px solid #b8860b",borderRadius:"0 0 8px 8px",boxShadow:"0 6px 18px rgba(60,40,10,0.15)",padding:"4px 0"}}>
+          {g.pages.map(([v,l])=>{ const actif = view===v || (v==="tonneaux" && view==="fiche"); return (
+            <button key={v} type="button" onClick={()=>{ setMenuOuvert(null); setView(v); refreshFromFirebase(); }}
+              onMouseEnter={e=>{ if(!actif) e.currentTarget.style.background="#F5EEDC"; }} onMouseLeave={e=>{ if(!actif) e.currentTarget.style.background="transparent"; }}
+              style={{display:"block",width:"100%",textAlign:"left",padding:"10px 16px",border:"none",borderLeft:`3px solid ${actif?"#b8860b":"transparent"}`,background:actif?"#F5EEDC":"transparent",
+                color:actif?"#2C3E50":"#5a4a30",fontWeight:actif?600:400,fontSize:"13px",cursor:"pointer",fontFamily:"'IBM Plex Mono',monospace"}}>{l}</button>
+          ); })}
+        </div>
+      </>); })()}
       <div style={s.main}>
 
         {/* -- DASHBOARD -- */}
