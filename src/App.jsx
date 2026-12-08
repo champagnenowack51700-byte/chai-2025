@@ -35,8 +35,11 @@ const estVide = (v) => (v||0) <= SEUIL_VIDE;
 // Tout ce qui décrit le vin qu'il contenait est effacé.
 // L'historique des mouvements et les notes de dégustation sont stockés à part
 // (collections "degustations" / mouvements) et ne sont donc jamais impactés.
+// cycleVin : compteur des vins successifs d'un fût. Il augmente à chaque vidage, pour que les notes
+// de dégustation de l'ancien vin ne soient plus attribuées au nouveau.
 const viderFut = (t) => ({
   ...t,
+  cycleVin: (t.statut==="vide" && !t.contenuActuel) ? (t.cycleVin||0) : (t.cycleVin||0)+1,
   statut: "vide",
   contenuActuel: 0,
   appellation: "",
@@ -899,7 +902,8 @@ export default function App() {
   const [filterStockFormat, setFilterStockFormat] = useState("");
   const [filterStock15,    setFilterStock15]    = useState("");
   const [filterStockBio,   setFilterStockBio]   = useState(""); // "" | "bio" | "nonbio"
-  const [mvtGroupesOuverts, setMvtGroupesOuverts] = useState([]); // groupes de mouvements dépliés dans la liste
+  const [mvtGroupesOuverts, setMvtGroupesOuverts] = useState([]);
+  const [anciensVinsOuverts, setAnciensVinsOuverts] = useState([]); // fûts dont la liste "Anciens vins" est dépliée // groupes de mouvements dépliés dans la liste
   const [groupByStock,     setGroupByStock]     = useState(["cuvee"]);
   const [filterTirageAnnee, setFilterTirageAnnee] = useState("");
   const [showTotauxDetail, setShowTotauxDetail] = useState(false);
@@ -1810,7 +1814,79 @@ export default function App() {
   const denominations = [...new Set(tonneaux.map(t=>t.denomination))].sort();
 
   // Notes résumé pour un fût
-  const notesForFut = (futId) => degustations.filter(d=>d.futId===futId);
+  // Notes du vin actuellement dans le fût (même cycle de vin et non archivées)
+  const estNoteVinActuel = (d, t) => !d.ancienVin && (d.cycleVin||0)===(t?.cycleVin||0);
+  const notesForFut = (futId) => { const t = tonneaux.find(x=>x.id===futId); return degustations.filter(d=>d.futId===futId && estNoteVinActuel(d,t)); };
+  const notesAnciensVinsForFut = (futId) => { const t = tonneaux.find(x=>x.id===futId); return degustations.filter(d=>d.futId===futId && !estNoteVinActuel(d,t)); };
+  // Description du vin au moment de la note (enregistrée avec la note)
+  const snapshotVin = (t) => t ? {cycleVin:t.cycleVin||0, vinDenomination:t.denomination||"", vinMillesime:t.millesime||"", vinAppellation:t.appellation||""} : {cycleVin:0};
+  // Anciennes notes probablement d'un vin précédent : dégustées avant le dernier entonnage / remplissage du fût
+  const dateDernierRemplissage = (futId) => mouvements
+    .filter(m=>m.futDest===futId && ["entonnage","remplissage"].includes(m.type) && !m.isCuveSrc && m.date)
+    .map(m=>String(m.date).slice(0,10)).sort().pop() || null;
+  const notesAncienVinProbables = () => degustations.filter(d=>{
+    if(d.ancienVin || d.vinDenomination!==undefined) return false; // déjà archivée, ou note récente rattachée à son vin
+    const t = tonneaux.find(x=>x.id===d.futId); if(!t || !estNoteVinActuel(d,t)) return false;
+    const dr = dateDernierRemplissage(d.futId);
+    return dr && d.date && String(d.date).slice(0,10) < dr;
+  });
+  // Retrouver le vin dégusté pour une ancienne note (saisie avant que les notes enregistrent le vin) :
+  // 1) campagne du fût, 2) dernier entonnage du fût avant la note, puis où ce vin est parti (assemblage / tirage).
+  const deduireVinNote = (d) => {
+    const D = String(d.date||"").slice(0,10);
+    const an = D.slice(0,4);
+    const parts = []; let origine = "";
+    if(d.vinDenomination || d.vinMillesime){
+      parts.push([d.vinDenomination, d.vinMillesime].filter(Boolean).join(" · "));
+    } else {
+      const camp = campagnes.filter(c=>c.futId===d.futId && (!an || String(c.annee)<=an)).sort((a,b)=>String(b.annee).localeCompare(String(a.annee)))[0];
+      if(camp){ parts.push([camp.denomination, camp.millesime].filter(Boolean).join(" · ")); origine = `campagne ${camp.annee} du fût`; }
+      const ent = mouvements.filter(m=>m.futDest===d.futId && m.type==="entonnage" && !m.isCuveSrc && m.date && (!D || String(m.date).slice(0,10)<=D))
+        .sort((a,b)=>String(b.date).localeCompare(String(a.date)))[0];
+      if(ent){
+        const marcs = (ent.marcsSources||[]).map(x=>x.marc).filter(Boolean);
+        const marcTxt = marcs.length ? marcs : ((ent.notes||"").match(/Marc ([0-9+ ]+)/)?.[1]||"").split("+").map(x=>x.trim()).filter(Boolean);
+        const parcs = [...new Set(marcTxt.flatMap(mc=>{ const v=vendanges.find(v=>String(v.numeroMarc)===String(mc)); const ids=v?(v.parcelleIds?.length?v.parcelleIds:(v.parcelleId?[v.parcelleId]:[])):[]; return ids.map(id=>parcelles.find(pc=>pc.id===id)?.nom).filter(Boolean); }))];
+        if(!parts.length) parts.push([ent.cuveeCreee, `vins clairs ${String(ent.date).slice(0,4)}`].filter(Boolean).join(" · "));
+        if(marcTxt.length) parts.push(`marc ${marcTxt.join(" + ")}${parcs.length?` (${parcs.join(", ")})`:""}`);
+        origine = origine || `entonné le ${fmt(ent.date)}`;
+      }
+    }
+    // Où le vin est parti ensuite
+    const asm = assemblages.filter(a=>a.date && (!D || String(a.date).slice(0,10)>=D) && (a.sources||[]).some(x=>x.id===d.futId)).sort((a,b)=>String(a.date).localeCompare(String(b.date)))[0];
+    const tir = tirages.filter(t=>t.date && (!D || String(t.date).slice(0,10)>=D) && (t.futsSources||[]).includes(d.futId)).sort((a,b)=>String(a.date).localeCompare(String(b.date)))[0];
+    const dest = asm ? `→ assemblage « ${asm.nomCuvee||"?"} » le ${fmt(asm.date)}` : tir ? `→ tirage « ${tir.cuvee||"?"} » le ${fmt(tir.date)}` : "";
+    if(!parts.length){
+      const rempl = mouvements.filter(m=>m.futDest===d.futId && ["entonnage","remplissage"].includes(m.type) && !m.isCuveSrc && m.date && String(m.date).slice(0,10)>D)
+        .sort((a,b)=>String(a.date).localeCompare(String(b.date)))[0];
+      parts.push(rempl ? `Vin présent avant le ${fmt(rempl.date)}` : "Vin précédent (non identifié)");
+    }
+    const lbl = parts.join(" · ");
+    return {lbl: lbl.charAt(0).toUpperCase()+lbl.slice(1), dest, origine, manuel: !!(d.vinDenomination||d.vinMillesime)};
+  };
+  const nommerVinNotes = (liste, actuel) => {
+    const n = window.prompt("Nom du vin dégusté (ex. Les Goesses PN 2025) :", actuel||"");
+    if(n===null) return;
+    const ids = new Set(liste.map(d=>d.id));
+    const maj = liste.map(d=>({...d, vinDenomination:n.trim(), vinMillesime:""}));
+    setDegustations(prev=>prev.map(d=>ids.has(d.id)?maj.find(x=>x.id===d.id):d));
+    maj.forEach(d=>saveDegustation(d));
+  };
+  const archiverNotes = (liste, message) => {
+    if(!liste.length) return;
+    if(message && !window.confirm(message)) return;
+    const ids = new Set(liste.map(d=>d.id));
+    const maj = liste.map(d=>({...d, ancienVin:true, dateArchivage:new Date().toISOString().slice(0,10)}));
+    setDegustations(prev=>prev.map(d=>ids.has(d.id)?maj.find(x=>x.id===d.id):d));
+    maj.forEach(d=>saveDegustation(d));
+  };
+  const desarchiverNotes = (liste) => {
+    const t = liste[0] && tonneaux.find(x=>x.id===liste[0].futId);
+    const ids = new Set(liste.map(d=>d.id));
+    const maj = liste.map(d=>({...d, ancienVin:false, cycleVin:t?.cycleVin||0}));
+    setDegustations(prev=>prev.map(d=>ids.has(d.id)?maj.find(x=>x.id===d.id):d));
+    maj.forEach(d=>saveDegustation(d));
+  };
   const avgNoteG = (futId) => { const ns=notesForFut(futId).map(d=>d.noteG).filter(Boolean); return avg(ns); };
   const avgBoise = (futId) => { const ns=notesForFut(futId).map(d=>d.boise).filter(Boolean); return avg(ns); };
   const avgLong  = (futId) => { const ns=notesForFut(futId).map(d=>d.longueur).filter(Boolean); return avg(ns); };
@@ -3018,6 +3094,7 @@ export default function App() {
     const nouvelles = lignesRemplies.map((l,i)=>({
       id: `d_${Date.now()}_${i}`,
       futId: degForm.futId,
+      ...snapshotVin(tonneaux.find(t=>t.id===degForm.futId)),
       session: degForm.session,
       date: degForm.date,
       degustateur: l.degustateur,
@@ -3437,8 +3514,64 @@ export default function App() {
     </div>
   );
 
+  // Notes des anciens vins d'un fût, regroupées par vin
+  const AnciensVins = ({futId}) => {
+    const anciennes = notesAnciensVinsForFut(futId);
+    const ouvert = anciensVinsOuverts.includes(futId);
+    const setOuvert = () => setAnciensVinsOuverts(v=>v.includes(futId)?v.filter(x=>x!==futId):[...v,futId]);
+    if(!anciennes.length) return null;
+    const groupes = {};
+    anciennes.forEach(d=>{
+      const v = deduireVinNote(d);
+      const cle = `${d.cycleVin||0}|${v.lbl}|${v.dest}`;
+      (groupes[cle] ||= {...v, notes:[]}).notes.push(d);
+    });
+    return (
+      <div style={{marginTop:"18px",borderTop:"1px dashed #d4c4a0",paddingTop:"12px"}}>
+        <button type="button" style={{...s.ghostSm,fontSize:"11px"}} onClick={setOuvert}>
+          {ouvert?"▲":"▼"} Anciens vins de ce fût ({anciennes.length} note{anciennes.length>1?"s":""})
+        </button>
+        {ouvert&&Object.values(groupes).map((g,i)=>{
+          const ng = g.notes.map(d=>d.noteG).filter(Boolean);
+          const sessions = [...new Set(g.notes.map(d=>d.session))];
+          return (
+            <div key={i} style={{marginTop:"10px",background:"#F8F6F2",borderRadius:"6px",padding:"10px 12px",opacity:0.9}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:"8px",flexWrap:"wrap",marginBottom:"6px"}}>
+                <div style={{minWidth:0,flex:"1 1 260px"}}>
+                  <div style={{fontSize:"13px",color:"#2C3E50",fontWeight:600}}>🍷 {g.lbl}</div>
+                  <div style={{fontSize:"11px",color:"#6a5838",marginTop:"2px"}}>
+                    {sessions.join(", ")}{ng.length?` · moyenne ${(ng.reduce((a,b)=>a+b,0)/ng.length).toFixed(2)}/5`:""}
+                    {g.dest&&<span style={{color:"#2d6a00"}}> · {g.dest}</span>}
+                  </div>
+                  {!g.manuel&&g.origine&&<div style={{fontSize:"10px",color:"#9a8870",fontStyle:"italic",marginTop:"2px"}}>retrouvé d'après : {g.origine}</div>}
+                </div>
+                <div style={{display:"flex",gap:"4px",flexShrink:0}}>
+                  <button type="button" style={{...s.ghostSm,fontSize:"10px"}} title="Indiquer ou corriger le nom du vin dégusté"
+                    onClick={()=>nommerVinNotes(g.notes, g.manuel?g.lbl:"")}>{g.manuel?"Renommer":"Nommer ce vin"}</button>
+                  <button type="button" style={{...s.ghostSm,fontSize:"10px"}} title="Ces notes concernent en fait le vin actuel"
+                    onClick={()=>desarchiverNotes(g.notes)}>Remettre sur le vin actuel</button>
+                </div>
+              </div>
+              {g.notes.map(d=><DegRow key={d.id} d={d}/>)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const NoteResume = ({futId}) => {
-    const notes=notesForFut(futId); if(!notes.length) return <div style={{color:"#8a7248",fontSize:"13px",padding:"8px 0"}}>Aucune note de dégustation.</div>;
+    const notes=notesForFut(futId);
+    const tFut = tonneaux.find(x=>x.id===futId);
+    const dr = dateDernierRemplissage(futId);
+    const probables = notesAncienVinProbables().filter(d=>d.futId===futId);
+    const bandeau = probables.length>0 && (
+      <div style={{background:"#fbe8c8",border:"0.5px solid #e0b878",borderRadius:"6px",padding:"8px 12px",marginBottom:"12px",fontSize:"12px",color:"#7a5200",display:"flex",justifyContent:"space-between",alignItems:"center",gap:"8px",flexWrap:"wrap"}}>
+        <span>{probables.length} note(s) datent d'avant le dernier remplissage du fût ({fmt(dr)}) : elles concernent sans doute l'ancien vin.</span>
+        <button type="button" style={{...s.btnSm,fontSize:"10px"}} onClick={()=>archiverNotes(probables, `Archiver ${probables.length} note(s) comme ancien vin du fût ${futId} ?`)}>Archiver ces notes</button>
+      </div>
+    );
+    if(!notes.length) return <div>{bandeau}<div style={{color:"#8a7248",fontSize:"13px",padding:"8px 0"}}>Aucune note de dégustation pour le vin actuel{tFut?.denomination?` (${tFut.denomination})`:""}.</div><AnciensVins futId={futId}/></div>;
     const allYears=[...new Set(notes.map(d=>d.date?.slice(0,4)||"?"))].sort().reverse();
     const activeYear = allYears.includes(ficheDegAnnee)?ficheDegAnnee:allYears[0];
     const notesAnnee = notes.filter(d=>(d.date?.slice(0,4)||"?")=== activeYear);
@@ -3448,6 +3581,8 @@ export default function App() {
     const sessionsUniques=[...new Set(notesAnnee.map(d=>d.session))];
     return (
       <div>
+        {bandeau}
+        {tFut?.denomination&&<div style={{fontSize:"11px",color:"#9a8870",marginBottom:"8px"}}>Notes du vin actuel : <b style={{color:"#2C3E50"}}>{[tFut.denomination, tFut.millesime].filter(Boolean).join(" · ")}</b></div>}
         <div style={{display:"flex",gap:"0",marginBottom:"16px",borderBottom:"1px solid #d4c4a0",flexWrap:"wrap"}}>
           {allYears.map(y=>(
             <button key={y} onClick={()=>setFicheDegAnnee(y)} style={{padding:"6px 12px",border:"none",borderBottom:activeYear===y?"2px solid #b8860b":"2px solid transparent",background:"transparent",color:activeYear===y?"#2C3E50":"#9a8870",fontWeight:activeYear===y?500:400,fontSize:"12px",cursor:"pointer"}}>
@@ -3477,9 +3612,16 @@ export default function App() {
                 ))}
               </div>
               {notesAnnee.filter(d=>d.session===activeSess).map(d=><DegRow key={d.id} d={d}/>)}
+              <div style={{textAlign:"right",marginTop:"6px"}}>
+                <button type="button" style={{...s.ghostSm,fontSize:"10px"}} title="Le vin dégusté lors de cette session n'est plus dans le fût"
+                  onClick={()=>archiverNotes(notesAnnee.filter(d=>d.session===activeSess), `Archiver les notes de la session "${activeSess}" comme ancien vin de ce fût ?`)}>
+                  Archiver cette session (ancien vin)
+                </button>
+              </div>
             </div>
           );
         })()}
+        <AnciensVins futId={futId}/>
       </div>
     );
   };
@@ -5439,7 +5581,14 @@ export default function App() {
             {/* Colonne principale */}
             <div>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"14px"}}>
-                <div style={{fontSize:"13px",color:"#7a6840"}}>{degustations.length} notes · {[...new Set(degustations.map(d=>d.session))].length} sessions · {futsAvecNotes.length} fûts</div>
+                <div style={{fontSize:"13px",color:"#7a6840"}}>{degustations.length} notes · {[...new Set(degustations.map(d=>d.session))].length} sessions · {futsAvecNotes.length} fûts{(()=>{ const n=degustations.filter(d=>{const t=tonneaux.find(x=>x.id===d.futId); return t && !estNoteVinActuel(d,t);}).length; return n?` · ${n} notes d'anciens vins archivées`:""; })()}</div>
+                {(()=>{ const pr = notesAncienVinProbables(); if(!pr.length) return null; const futs=[...new Set(pr.map(d=>d.futId))];
+                  return (
+                    <div style={{background:"#fbe8c8",border:"0.5px solid #e0b878",borderRadius:"6px",padding:"8px 12px",marginTop:"8px",fontSize:"12px",color:"#7a5200",display:"flex",justifyContent:"space-between",alignItems:"center",gap:"8px",flexWrap:"wrap"}}>
+                      <span><b>{pr.length} note(s)</b> sur {futs.length} fût(s) datent d'avant le dernier entonnage du fût : elles concernent sans doute l'ancien vin et faussent les moyennes.</span>
+                      <button type="button" style={{...s.btnSm,fontSize:"10px"}} onClick={()=>archiverNotes(pr, `Archiver ${pr.length} note(s) sur ${futs.length} fût(s) comme notes d'anciens vins ?\n\nElles restent consultables dans la fiche de chaque fût (« Anciens vins de ce fût »).`)}>Tout archiver</button>
+                    </div>
+                  ); })()}
                 <div style={{display:"flex",gap:"8px"}}>
                   <button style={s.ghost} onClick={()=>setShowImport(true)}>
                     <i className="ti ti-file-import" style={{marginRight:"4px"}}/>Importer (CSV)
