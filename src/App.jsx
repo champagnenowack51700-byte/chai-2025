@@ -1838,11 +1838,12 @@ export default function App() {
   // Noms de vin saisis : liste {date, nom} sur le fût = « le vin présent dans le fût à cette date ».
   // (Ancrés sur une date pour rester justes si l'historique des mouvements est complété plus tard.)
   const dansCampagne = (date, c) => date && (c.debut==null || date>=c.debut) && (c.fin==null || date<=c.fin);
-  const nomSaisiPourCampagne = (t, c) => {
+  const entreeSaisiePourCampagne = (t, c) => {
     const l = (t?.vinsNommes||[]).filter(v=>dansCampagne(v.date, c));
-    if(l.length) return l[l.length-1].nom;
-    return t?.nomsVins?.[c.cle] || "";   // ancien format (clé de campagne)
+    if(l.length) return l[l.length-1];
+    return t?.nomsVins?.[c.cle] ? {nom:t.nomsVins[c.cle]} : null;   // ancien format (clé de campagne)
   };
+  const nomSaisiPourCampagne = (t, c) => entreeSaisiePourCampagne(t, c)?.nom || "";
   const ancreCampagne = (c, annee) => {
     const notes = c.notes.map(n=>String(n.date||"").slice(0,10)).filter(Boolean).filter(d=>!annee || d.startsWith(annee));
     if(notes.length) return notes[0];
@@ -1851,10 +1852,26 @@ export default function App() {
     return c.debut || c.fin || new Date().toISOString().slice(0,10);
   };
   const avecNomVin = (t, c, nom, ancre) => {
+    const dedans = (t.vinsNommes||[]).filter(v=>dansCampagne(v.date, c));
     const autres = (t.vinsNommes||[]).filter(v=>!dansCampagne(v.date, c));
     const nomsVins = {...(t.nomsVins||{})}; delete nomsVins[c.cle];
-    return {...t, nomsVins, vinsNommes: nom ? [...autres, {date:ancre, nom}] : autres};
+    // on garde le millésime (vendange) déjà connu pour ce vin : il sert à séparer les campagnes
+    const mill = dedans.map(v=>v.millesime).filter(Boolean).pop();
+    const ancreF = dedans.length ? dedans[dedans.length-1].date : ancre;
+    return {...t, nomsVins, vinsNommes: nom ? [...autres, {date:ancreF, nom, ...(mill?{millesime:mill}:{})}] : autres};
   };
+  // Dates réelles d'une campagne : début = 1er jour des vendanges de l'année (marcs saisis dans Vendanges),
+  // fin = tirage des vins de cette vendange. À défaut de données : 1er septembre.
+  const premierJourVendangeParAn = React.useMemo(()=>{
+    const m = {};
+    vendanges.forEach(v=>{ const d=String(v.date||"").slice(0,10); if(!d) return; const y=d.slice(0,4); if(!m[y] || d<m[y]) m[y]=d; });
+    return m;
+  }, [vendanges]);
+  const debutVendange = (Y) => premierJourVendangeParAn[String(Y)] || `${Y}-09-01`;
+  const veilleDe = (d) => { const x=new Date(d+"T12:00:00"); x.setDate(x.getDate()-1); return x.toISOString().slice(0,10); };
+  // Période où l'on déguste le vin de la vendange Y : de ses vendanges jusqu'à la veille des vendanges suivantes
+  const periodeVendange = (Y) => ({du:debutVendange(Y), au:veilleDe(debutVendange(parseInt(Y)+1))});
+  const vendangeEnCours = () => { const auj=new Date().toISOString().slice(0,10); const a=parseInt(auj.slice(0,4)); return auj>=debutVendange(a) ? a : a-1; };
   const campagnesParFut = React.useMemo(()=>{
     const jour = (d) => String(d||"").slice(0,10);
     const nomContenant = (id) => !id ? "?" : String(id).startsWith("cuve_") ? (cuvesCuverie.find(c=>c.id===String(id).replace("cuve_",""))?.nom||id) : id;
@@ -1879,22 +1896,40 @@ export default function App() {
           txt: m.type==="soutirage"?`soutiré vers ${nomContenant(m.futDest)}`:m.type==="distillerie"?"envoyé en distillerie":m.type==="assemblage"?"assemblage":"vidé"}));
       }
     });
+    const lotsTirage = (t) => [t.lot75, t.lotMagnum, t.lotJeroboam].filter(Boolean).join(", ");
+    const descTirage = (t) => `tirage « ${t.cuvee||"?"} »${lotsTirage(t)?` (lot ${lotsTirage(t)})`:""}`;
+    // Tirage qui a utilisé la cuve de l'assemblage (le lot de ce vin)
+    const tirageDuLot = (a) => {
+      const cuves = [a.destTirageId, a.cuveAssemblageId].filter(Boolean);
+      const d = jour(a.date);
+      return tirages.filter(t=>cuves.includes(t.cuveSourceId) && jour(t.date) && jour(t.date)>=d)
+        .sort((x,y)=>jour(x.date).localeCompare(jour(y.date)))[0] || null;
+    };
     assemblages.forEach(a=>{
       const d = jour(a.date); if(!d) return;
-      (a.sources||[]).filter(x=>x.id && x.type!=="cuve").forEach(x=>push(x.id,{date:d,kind:"out",vol:parseFloat(x.volume)||null,txt:`assemblage « ${a.nomCuvee||"?"} »`}));
+      const tl = tirageDuLot(a);
+      (a.sources||[]).filter(x=>x.id && x.type!=="cuve").forEach(x=>push(x.id,{date:d,kind:"out",vol:parseFloat(x.volume)||null,
+        txt:`assemblage « ${a.nomCuvee||"?"} »`,
+        ...(tl?{dateLot:jour(tl.date), txtLot:`${descTirage(tl)} — via l'assemblage « ${a.nomCuvee||"?"} » du ${fmt(d)}`}:{})}));
       [...(a.destRetours||[]),...(a.destRetoursRI||[]).map(r=>({...r,ri:true}))].filter(r=>r.id).forEach(r=>
         push(r.id,{date:d,kind:"in",txt:`retour d'assemblage « ${a.nomCuvee||"?"} »${r.ri?" (RI)":""}`,nomVin:`${a.nomCuvee||"Assemblage"}${r.ri?" (réserve)":""}`}));
     });
     tirages.forEach(t=>{
       const d = jour(t.date); if(!d) return;
-      (t.futsSources||[]).forEach(f=>push(f,{date:d,kind:"out",vol:parseFloat(t.futsSourcesVolumes?.[f])||null,txt:`tirage « ${t.cuvee||"?"} »`}));
+      (t.futsSources||[]).forEach(f=>push(f,{date:d,kind:"out",vol:parseFloat(t.futsSourcesVolumes?.[f])||null,txt:descTirage(t)}));
     });
     const res = {};
     const futIds = new Set([...tonneaux.map(t=>t.id), ...degustations.map(d=>d.futId)]);
     futIds.forEach(fid=>{
       const t = tonneaux.find(x=>x.id===fid);
       const cap = parseFloat(t?.volume)||0;
-      const evs = (ev[fid]||[]).sort((a,b)=>a.date.localeCompare(b.date) || (a.kind==="out"?-1:1));
+      const evs0 = (ev[fid]||[]).sort((a,b)=>a.date.localeCompare(b.date) || (a.kind==="out"?-1:1));
+      evs0.forEach(e=>{
+        if(!e.dateLot) return;
+        const prochaineEntree = evs0.find(x=>x.kind==="in" && x.date>e.date);
+        if(!prochaineEntree || e.dateLot < prochaineEntree.date){ e.date = e.dateLot; e.txt = e.txtLot; }
+      });
+      const evs = evs0.sort((a,b)=>a.date.localeCompare(b.date) || (a.kind==="out"?-1:1));
       const camps = []; let cur = null;
       evs.forEach(e=>{
         if(e.kind==="in"){
@@ -1908,8 +1943,70 @@ export default function App() {
       });
       const vide = futEstVide(t);
       if(!camps.length) camps.push({debut:null, entree:"", nomEntree:"", millEntree:"", fin:null, sortie:"", sortiesPartielles:[], ferme:vide, notes:[]});
+      // Fichiers de traçabilité importés : si une même campagne contient des vins de vendanges différentes
+      // (entonnage non enregistré), on la coupe au 1er septembre de la vendange suivante.
+      const nomsMill = (t?.vinsNommes||[]).filter(v=>v.millesime).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+      // Le contenu actuel du fût compte aussi comme un vin de sa vendange
+      if(!vide && t?.denomination && parseInt(t.millesime) && nomsMill.length && !nomsMill.some(v=>String(v.millesime)===String(parseInt(t.millesime))))
+        nomsMill.push({date:new Date().toISOString().slice(0,10), nom:t.denomination, millesime:parseInt(t.millesime), actuel:true});
+      if(nomsMill.length && camps[0].debut && nomsMill[0].date < camps[0].debut)
+        camps.unshift({debut:null, entree:"", nomEntree:"", millEntree:"", fin:veilleDe(camps[0].debut), sortie:`fin de la campagne ${nomsMill.filter(v=>v.date<camps[0].debut).pop().millesime}`, sortiesPartielles:[], ferme:true, notes:[]});
+      if(nomsMill.length>1){
+        const nrm = (x)=>String(x||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
+        // Vins qui restent plusieurs années dans le même fût : pas de coupure s'ils gardent le même nom
+        const vieillit = (n)=>/RATAFIA|VDR|R[EÉ]SERVE|PERP[EÉ]TU|SOLERA/i.test(n||"");
+        const veille = (d)=>{ const x=new Date(d+"T12:00:00"); x.setDate(x.getDate()-1); return x.toISOString().slice(0,10); };
+        for(let ci=0; ci<camps.length; ci++){
+          const c = camps[ci];
+          const dedans = nomsMill.filter(v=>(c.debut==null||v.date>=c.debut) && (c.fin==null||v.date<=c.fin));
+          for(let k=1;k<dedans.length;k++){
+            const memeNom = nrm(dedans[k].nom)===nrm(dedans[k-1].nom);
+            if(memeNom && (String(dedans[k].millesime)===String(dedans[k-1].millesime) || vieillit(dedans[k].nom))) continue;
+            let b = debutVendange(dedans[k].millesime);
+            if(b<=dedans[k-1].date || b>dedans[k].date) b = dedans[k].date;
+            if((c.debut&&b<=c.debut) || (c.fin&&b>c.fin)) continue;
+            // Années importées (fichiers de traçabilité) : campagne Y = des vendanges Y à la veille des vendanges suivantes
+            const suite = {...c, debut:b, entree:`vendanges ${dedans[k].millesime}`, nomEntree:"", millEntree:"", sortiesPartielles:[], notes:[]};
+            c.fin = veille(b); c.sortie = `fin de la campagne ${dedans[k-1].millesime}`;
+            c.ferme = true;
+            camps.splice(ci+1, 0, suite);
+            break; // la suite sera examinée au tour suivant
+          }
+        }
+      }
+      // Un vin clair d'une vendange passée ne peut plus être le vin actuel d'un fût plein : la vendange suivante a eu lieu.
+      // Vendange en cours = celle de l'année une fois ses vendanges commencées, sinon celle de l'année précédente.
+      {
+        const vEnCours = vendangeEnCours();
+        const dernierNom = (t?.vinsNommes||[]).filter(v=>v.millesime).sort((a,b)=>String(a.date).localeCompare(String(b.date))).pop();
+        const derC = camps[camps.length-1];
+        const Y1 = dernierNom ? parseInt(dernierNom.millesime)+1 : 0;
+        const b = Y1 ? debutVendange(Y1) : "";
+        if(!vide && dernierNom && !derC.ferme && Y1 <= vEnCours
+           && !/RATAFIA|VDR|R[EÉ]SERVE|PERP[EÉ]TU|SOLERA/i.test(dernierNom.nom||"")
+           && (derC.debut==null || derC.debut < b) && (derC.debut==null || dernierNom.date>=derC.debut)){
+          derC.fin = veilleDe(b); derC.sortie = `fin de la campagne ${Y1-1}`;
+          derC.ferme = true;
+          camps.push({debut:b, entree:`vendanges ${Y1}${Y1<vEnCours?` (ou suivantes)`:""} — entonnage non enregistré`, nomEntree:"", millEntree:"", vendangeDeduite:Y1,
+            fin:null, sortie:"", sortiesPartielles:[], ferme:false, notes:[]});
+        }
+      }
+      // Campagne sans date d'entrée : elle commence aux vendanges du millésime connu par le fichier de traçabilité
+      camps.forEach((c,i)=>{
+        if(c.debut!=null) return;
+        const e = (t?.vinsNommes||[]).filter(v=>v.millesime && (c.fin==null||v.date<=c.fin)).sort((a,b)=>String(a.date).localeCompare(String(b.date)))[0];
+        if(!e || /RATAFIA|VDR|R[EÉ]SERVE|PERP[EÉ]TU|SOLERA/i.test(e.nom||"")) return;
+        const d0 = debutVendange(e.millesime);
+        if(d0<=e.date && (i===0 || !camps[i-1].fin || d0>camps[i-1].fin)){ c.debut = d0; c.entree = c.entree || `vendanges ${e.millesime}`; }
+      });
       const der = camps[camps.length-1];
-      if(!vide && der.ferme){ camps.push({debut:der.fin, entree:"remplissage non enregistré", nomEntree:"", millEntree:"", fin:null, sortie:"", sortiesPartielles:[], ferme:false, notes:[]}); }
+      if(!vide && der.ferme){
+        // Fût plein sans entrée enregistrée depuis la dernière sortie : le nouveau vin date des vendanges en cours
+        const vc = vendangeEnCours(), dv = debutVendange(vc);
+        const deduite = !der.fin || dv > der.fin;
+        camps.push({debut: deduite ? dv : der.fin, entree: deduite ? `vendanges ${vc} — entonnage non enregistré` : "remplissage non enregistré",
+          nomEntree:"", millEntree:"", ...(deduite?{vendangeDeduite:vc}:{}), fin:null, sortie:"", sortiesPartielles:[], ferme:false, notes:[]});
+      }
       if(vide && !camps[camps.length-1].ferme){ const c=camps[camps.length-1]; c.ferme=true; c.fin=t?.dernierVin?.dateVidage||null; c.sortie=c.sortie||"fût vidé"; }
       // Notes : rattachées à la campagne commencée le plus récemment avant (ou le jour de) la dégustation
       const notes = degustations.filter(d=>d.futId===fid).sort((a,b)=>String(a.date||"").localeCompare(String(b.date||"")));
@@ -1928,16 +2025,18 @@ export default function App() {
         c.actuelle = !vide && i===camps.length-1;
         const derniere_fermee = vide ? i===camps.length-1 : i===camps.length-2;
         const snap = c.notes.filter(n=>n.vinDenomination);
-        const nomManuel = nomSaisiPourCampagne(t, c);
+        const entreeSaisie = entreeSaisiePourCampagne(t, c);
+        const nomManuel = entreeSaisie?.nom || "";
         const camp = campagnes.filter(x=>x.futId===fid && String(x.annee)===String((c.debut||c.notes[0]?.date||"").slice(0,4)))[0];
         let nom="", mill="", source="";
-        if(nomManuel){ nom=nomManuel; source="nom saisi"; }
+        if(nomManuel){ nom=nomManuel; mill=entreeSaisie.millesime?String(entreeSaisie.millesime):""; source=entreeSaisie.source==="import"?`fichier de traçabilité ${entreeSaisie.millesime||""}`.trim():"nom saisi"; }
         else if(snap.length){ nom=snap[0].vinDenomination; mill=snap[0].vinMillesime||""; source="enregistré avec les notes"; }
-        else if(c.actuelle && t?.denomination){ nom=t.denomination; mill=t.millesime||""; source="contenu actuel du fût"; }
+        else if(c.actuelle && t?.denomination && !(c.vendangeDeduite && parseInt(t.millesime) && parseInt(t.millesime)<c.vendangeDeduite)){ nom=t.denomination; mill=t.millesime||""; source="contenu actuel du fût"; }
+        else if(c.vendangeDeduite){ nom=""; mill=String(c.vendangeDeduite); source=""; }
         else if(derniere_fermee && t?.dernierVin?.denomination){ nom=t.dernierVin.denomination; mill=t.dernierVin.millesime||""; source=`contenu du fût avant son vidage${t.dernierVin.dateVidage?` du ${fmt(t.dernierVin.dateVidage)}`:""}`; }
         else if(camp){ nom=camp.denomination; mill=camp.millesime||""; source=`campagne ${camp.annee} du fût`; }
         else if(c.nomEntree){ nom=c.nomEntree; mill=c.millEntree||""; source=c.entree; }
-        c.nom = nom || "Vin non identifié";
+        c.nom = nom || (c.vendangeDeduite ? `Vendange ${c.vendangeDeduite} — vin à nommer` : "Vin non identifié");
         c.identifie = !!nom;
         c.mill = mill || ((c.nom.match(/(?:vins clairs |· )(\d{4})\b/i)||[])[1]) || "";
         c.source = source;
@@ -1953,7 +2052,7 @@ export default function App() {
     const parNote = {};
     Object.entries(res).forEach(([fid,camps])=>camps.forEach(c=>c.notes.forEach(n=>{ parNote[n.id]={fid,camp:c}; })));
     return {parFut:res, parNote};
-  }, [mouvements, degustations, tonneaux, assemblages, tirages, campagnes, vendanges, parcelles, cuvesCuverie]);
+  }, [mouvements, degustations, tonneaux, assemblages, tirages, campagnes, vendanges, parcelles, cuvesCuverie, premierJourVendangeParAn]);
   const campagnesDuFut = (futId) => campagnesParFut.parFut[futId] || [];
   const campagneDeNote = (d) => campagnesParFut.parNote[d.id]?.camp || null;
   // Notes du vin actuellement dans le fût
@@ -1977,6 +2076,7 @@ export default function App() {
   // Colonnes attendues : N° FUT | DENOMINATION | MARQUE | ANNEE | GRAIN | CHAUFFE.
   // Les lignes « titre » (sans n° de fût) découpent le fichier en sections. Les sections « non utilisés »
   // et « autres années » servent seulement aux critères des fûts (pas au nom du vin).
+  // Période d'un vin de la vendange Y : de l'entonnage (septembre Y) au vidage (au plus tard août Y+1)
   const lireXlsxPremiereFeuille = async (file) => {
     const JSZip = (await import("jszip")).default;
     const zip = await JSZip.loadAsync(await file.arrayBuffer());
@@ -2001,11 +2101,18 @@ export default function App() {
       return out;
     });
   };
-  const cleFut = (id) => String(id||"").trim().toUpperCase().replace(/\s+/g,"").replace(/-/g,".");
+  const cleFut = (id) => { let k = String(id||"").trim().toUpperCase().replace(/\s+/g,"").replace(/-/g,".").replace(/\+$/,""); if(/^\d+\.\d$/.test(k)) k+="0"; return k; };
   // Harmonisation légère des saisies (majuscules, fautes de frappe évidentes)
-  const CORR_TONNELIER = {"FF":"Francois Frère","FRANCOIS FRERE":"Francois Frère","FRANCOIS FRÈRE":"Francois Frère","SAINT MARTIN":"Saint Martin","SEGUIN MOREAU":"Seguin Moreau","DAMY":"Damy"};
+  const CORR_TONNELIER = {"FF":"Francois Frère","FRANCOIS FRERE":"Francois Frère","SAINT MARTIN":"Saint Martin","SEGUIN MOREAU":"Seguin Moreau","SM":"Seguin Moreau","DAMY":"Damy","CAVINS":"Cavin","TOUTANT.R":"Toutant R","TOUTANT R":"Toutant R"};
   const CORR_GRAIN = {"VOSGE":"Vosges","AHPHRODITE":"Aphrodite"};
-  const normTonnelier = (v) => { if(!v) return ""; const k=String(v).trim(); return CORR_TONNELIER[k.toUpperCase()] || k; };
+  const normTonnelier = (v) => { if(!v) return ""; const k=String(v).trim(); return CORR_TONNELIER[k.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"")] || k; };
+  // Note du fichier : "3.5", "3,5", "3,5/4,5" (moyenne) ; 0 ou vide = pas de note
+  const lireNoteFichier = (v) => {
+    if(v==null || v==="") return null;
+    const nums = String(v).replace(/,/g,".").match(/\d+(\.\d+)?/g); if(!nums) return null;
+    const m = nums.map(parseFloat).filter(x=>x>0 && x<=5); if(!m.length) return null;
+    return Math.round(m.reduce((a,b)=>a+b,0)/m.length*100)/100;
+  };
   const normGrain = (v) => { if(!v) return ""; const k=String(v).trim().replace(/Oirigine/i,"Origine"); return CORR_GRAIN[k.toUpperCase()] || k; };
   const analyserImportTracabilite = async (file, annee) => {
     const rows = await lireXlsxPremiereFeuille(file);
@@ -2013,7 +2120,7 @@ export default function App() {
     if(hi<0) throw new Error("Colonne « N° FUT » introuvable dans la première feuille.");
     const head = rows[hi].map(h=>String(h||"").trim().toUpperCase());
     const col = (re) => head.findIndex(h=>re.test(h));
-    const C = {id:col(/F[UÛ]T/), den:col(/D[EÉ]NOMINATION|CUV[EÉ]E/), marque:col(/MARQUE|TONNELIER/), annee:col(/ANN[EÉ]E/), grain:col(/GRAIN/), chauffe:col(/CHAUFFE/)};
+    const C = {id:col(/F[UÛ]T/), den:col(/D[EÉ]NOMINATION|CUV[EÉ]E/), marque:col(/MARQUE|TONNELIER/), annee:col(/^ANN[EÉ]E/), grain:col(/GRAIN/), chauffe:col(/CHAUFFE/), note:col(/NOTE/)};
     let section = "", sectionNomme = true;
     const lignes = [];
     rows.slice(hi+1).forEach((r,i)=>{
@@ -2023,7 +2130,8 @@ export default function App() {
       if(!id){ if(den){ section = den; sectionNomme = !/NON UTILIS|AUTRES ANN/i.test(den); } return; }
       lignes.push({ligne:hi+2+i, id, cle:cleFut(id), den: sectionNomme?den:"", denBrute:den, section,
         tonnelier:normTonnelier(C.marque>=0?r[C.marque]:""), anneeFut:C.annee>=0&&r[C.annee]?String(r[C.annee]).trim():"",
-        grain:normGrain(C.grain>=0?r[C.grain]:""), chauffe:C.chauffe>=0&&r[C.chauffe]?String(r[C.chauffe]).trim():""});
+        grain:normGrain(C.grain>=0?r[C.grain]:""), chauffe:C.chauffe>=0&&r[C.chauffe]?String(r[C.chauffe]).trim():"",
+        note: C.note>=0 ? lireNoteFichier(r[C.note]) : null, noteBrute: C.note>=0 && r[C.note]!=null ? String(r[C.note]) : ""});
     });
     // Un même fût peut apparaître dans plusieurs sections : on fusionne (cuvée de la section « année », critères non vides)
     const parCle = new Map();
@@ -2031,22 +2139,26 @@ export default function App() {
       const p = parCle.get(l.cle);
       if(!p){ parCle.set(l.cle, {...l, sections:[l.section||"(début du fichier)"]}); return; }
       p.sections.push(l.section||"(début du fichier)");
-      ["den","tonnelier","anneeFut","grain","chauffe"].forEach(k=>{ if(!p[k] && l[k]) p[k]=l[k]; });
+      ["den","tonnelier","anneeFut","grain","chauffe","note","noteBrute"].forEach(k=>{ if(!p[k] && l[k]) p[k]=l[k]; });
     });
     const Y = String(annee);
+    const { du:wDu, au:wAu } = periodeVendange(Y);
     const resultat = [...parCle.values()].map(l=>{
       const t = tonneaux.find(x=>cleFut(x.id)===l.cle);
       if(!t) return {...l, trouve:false};
-      // Campagne du fût pendant l'année : celle qui a le plus de notes cette année-là, sinon la plus récente qui recoupe l'année
-      const camps = campagnesDuFut(t.id).filter(c=>(c.debut==null || c.debut<=`${Y}-12-31`) && (c.fin==null || c.fin>=`${Y}-01-01`));
-      const notesY = (c)=>c.notes.filter(n=>String(n.date||"").startsWith(Y)).length;
-      const camp = [...camps].sort((a,b)=>notesY(b)-notesY(a) || (b.debut||"").localeCompare(a.debut||""))[0] || null;
+      // Campagne du fût pour la vendange Y (septembre Y → août Y+1) : celle qui a le plus de notes sur cette période
+      const camps = campagnesDuFut(t.id).filter(c=>(c.debut==null || c.debut<=wAu) && (c.fin==null || c.fin>=wDu));
+      const notesY = (c)=>c.notes.filter(n=>{ const d=String(n.date||"").slice(0,10); return d>=wDu && d<=wAu; }).length;
+      const camp = [...camps].sort((a,b)=>notesY(b)-notesY(a) || (b.debut||"").localeCompare(a.debut||""))[0]
+        || {cle:`import_${Y}`, debut:null, fin:null, notes:[], nom:"", identifie:false, source:"", mill:""};
       // Nom déjà équivalent (ex. « RATAFIA 2023 » dans l'application pour « RATAFIA » dans le fichier) : on garde celui de l'application
       const nrm = (x)=>String(x||"").toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^A-Z0-9]/g,"");
-      const equivalent = !!(camp && camp.identifie && l.den && (nrm(camp.nom).includes(nrm(l.den)) || nrm(l.den).includes(nrm(camp.nom))));
+      // (seulement si ce nom ne vient pas déjà d'un fichier de traçabilité d'une autre vendange)
+      const nomDautreVendange = String(camp?.source||"").startsWith("fichier") && String(camp?.mill||"")!==Y;
+      const equivalent = !!(camp && camp.identifie && !nomDautreVendange && l.den && (nrm(camp.nom).includes(nrm(l.den)) || nrm(l.den).includes(nrm(camp.nom))));
       return {...l, trouve:true, futId:t.id, t, camp, equivalent, nbNotesY: camp?notesY(camp):0};
     });
-    return {resultat, annee:Y, nbLignes:lignes.length};
+    return {resultat, annee:Y, nbLignes:lignes.length, colNote: C.note>=0 ? String(rows[hi][C.note]||"").trim() : ""};
   };
   const appliquerImportTracabilite = (analyse, opts) => {
     let nbFuts=0, nbNoms=0, nbCrit=0;
@@ -2057,17 +2169,34 @@ export default function App() {
       [["tonnelier","tonnelier"],["grain","grain"],["chauffe","chauffe"],["anneeFut","anneeFut"]].forEach(([k,kt])=>{
         if(r[k] && (opts.remplacer ? t[kt]!==r[k] : !t[kt])){ t[kt]=r[k]; change=true; nbCrit++; }
       });
-      const dejaNomme = nomSaisiPourCampagne(t, r.camp||{notes:[]});
-      if(opts.nommer && r.den && r.camp && !r.equivalent && (opts.remplacer || !dejaNomme) && dejaNomme!==r.den){
-        Object.assign(t, avecNomVin(t, r.camp, r.den, ancreCampagne(r.camp, analyse.annee))); change=true; nbNoms++;
+      const Y = analyse.annee, {du:wDu, au:wAu} = periodeVendange(Y);
+      const existant = (t.vinsNommes||[]).find(v=>String(v.millesime)===String(Y));
+      const dejaNomme = existant?.nom || "";
+      const nomFinal = r.equivalent ? r.camp.nom : r.den;
+      if(opts.nommer && r.den && r.camp && (opts.remplacer || !dejaNomme) && dejaNomme!==nomFinal){
+        const dNotes = r.camp.notes.map(n=>String(n.date||"").slice(0,10)).filter(d=>d>=wDu && d<=wAu).sort();
+        const ancre = dNotes[0] || (`${Y}-11-15`>=wDu && `${Y}-11-15`<=wAu ? `${Y}-11-15` : wDu);
+        t.vinsNommes = [...(t.vinsNommes||[]).filter(v=>String(v.millesime)!==String(Y)), {date:ancre, nom:nomFinal, millesime:parseInt(Y), source:"import"}];
+        change=true; nbNoms++;
       }
       if(change){ maj[r.futId]=t; }
     });
     const liste = Object.values(maj); nbFuts = liste.length;
-    if(!nbFuts) return alert("Rien à mettre à jour : tout est déjà renseigné.");
-    setTonneaux(prev=>prev.map(t=>maj[t.id]||t));
-    liste.forEach(t=>saveTonneau(t));
-    alert(`${nbFuts} fût(s) mis à jour : ${nbNoms} nom(s) de vin, ${nbCrit} critère(s) (tonnelier, année, grain, chauffe).`);
+    // Notes de dégustation de la colonne « note » du fichier (une par fût, id fixe : un nouvel import remplace l'ancien)
+    const nouvellesNotes = (opts.notes && analyse.colNote) ? analyse.resultat.filter(r=>r.trouve && r.note!=null).map(r=>({
+      id:`imp_${analyse.annee}_${r.cle}`, futId:r.futId, session:opts.sessionNotes, date:opts.dateNotes,
+      degustateur:"Fichier traçabilité", noteG:r.note, boise:null, longueur:null,
+      commentaire:`Note du fichier de traçabilité ${analyse.annee}${r.noteBrute&&String(r.noteBrute)!==String(r.note)?` (« ${r.noteBrute} »)`:""}`,
+      vinDenomination:r.den||"", vinMillesime:String(analyse.annee), source:"import", timestamp:new Date().toISOString(),
+    })) : [];
+    if(!nbFuts && !nouvellesNotes.length) return alert("Rien à mettre à jour : tout est déjà renseigné.");
+    if(nbFuts){ setTonneaux(prev=>prev.map(t=>maj[t.id]||t)); liste.forEach(t=>saveTonneau(t)); }
+    if(nouvellesNotes.length){
+      const ids = new Set(nouvellesNotes.map(n=>n.id));
+      setDegustations(prev=>[...prev.filter(d=>!ids.has(d.id)), ...nouvellesNotes]);
+      nouvellesNotes.forEach(n=>saveDegustation(n));
+    }
+    alert(`${nbFuts} fût(s) mis à jour : ${nbNoms} nom(s) de vin, ${nbCrit} critère(s) (tonnelier, année, grain, chauffe)${nouvellesNotes.length?` · ${nouvellesNotes.length} note(s) de dégustation importée(s) (session « ${opts.sessionNotes} »)`:""}.`);
     setImportTrac(null);
   };
 
@@ -3718,7 +3847,7 @@ export default function App() {
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:"10px",flexWrap:"wrap"}}>
                 <div style={{minWidth:0,flex:"1 1 300px"}}>
                   <div style={{fontSize:"10px",color:"#9a8870",letterSpacing:"0.06em",textTransform:"uppercase",fontFamily:"monospace"}}>
-                    Campagne {num}{c.actuelle&&<span style={{marginLeft:"8px",background:"#f5e8cc",color:"#7a5200",borderRadius:"3px",padding:"0 6px"}}>vin actuel</span>}
+                    Campagne {c.mill||c.vendangeDeduite||`n°${num}`}{c.actuelle&&<span style={{marginLeft:"8px",background:"#f5e8cc",color:"#7a5200",borderRadius:"3px",padding:"0 6px"}}>vin actuel</span>}
                     {!c.actuelle&&i===0&&futEstVide(tFut)&&<span style={{marginLeft:"8px",background:"#f0e6e6",color:"#9a4a4a",borderRadius:"3px",padding:"0 6px"}}>fût vide aujourd'hui</span>}
                   </div>
                   <div style={{fontFamily:"Georgia,serif",fontSize:"16px",color:c.identifie?"#2C3E50":"#9a8870",marginTop:"2px"}}>
@@ -3740,7 +3869,7 @@ export default function App() {
                       </div>
                     ))}
                   </div>
-                  <button type="button" style={{...s.ghostSm,fontSize:"10px"}} onClick={()=>nommerVinCampagne(futId, c)}>{c.source==="nom saisi"?"Renommer ce vin":"Nommer ce vin"}</button>
+                  <button type="button" style={{...s.ghostSm,fontSize:"10px"}} onClick={()=>nommerVinCampagne(futId, c)}>{(c.source==="nom saisi"||String(c.source).startsWith("fichier"))?"Renommer ce vin":"Nommer ce vin"}</button>
                 </div>
               </div>
               <div style={{marginTop:"10px",borderTop:"0.5px solid #e0d4bc",paddingTop:"6px"}}>
@@ -4822,9 +4951,9 @@ export default function App() {
                     <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50"}}>Importer un fichier de traçabilité (Excel)</div>
                     <button style={s.ghostSm} onClick={()=>setImportTrac(null)}>Fermer</button>
                   </div>
-                  <div style={{fontSize:"11px",color:"#9a8870",margin:"4px 0 10px"}}>Colonnes : N° FUT, DENOMINATION, MARQUE, ANNEE, GRAIN, CHAUFFE. Le rapprochement se fait sur le n° de fût. La dénomination devient le nom du vin présent dans le fût pendant l'année choisie : ses notes de dégustation y sont rattachées. Rien n'est enregistré avant de cliquer sur « Appliquer ».</div>
+                  <div style={{fontSize:"11px",color:"#9a8870",margin:"4px 0 10px"}}>Colonnes : N° FUT, DENOMINATION, MARQUE, ANNEE, GRAIN, CHAUFFE. Le rapprochement se fait sur le n° de fût. Fichier « Traçabilité 2025 » = <b>campagne 2025</b> : des vendanges 2025 à la veille des vendanges 2026. La dénomination devient le nom du vin de la campagne, et les notes de dégustation de cette période y sont rattachées. Vous pouvez importer plusieurs années, dans n'importe quel ordre. Rien n'est enregistré avant de cliquer sur « Appliquer ».</div>
                   <div style={{display:"flex",gap:"10px",alignItems:"flex-end",flexWrap:"wrap"}}>
-                    <div><div style={s.lbl}>Année des vins du fichier</div><input style={{...s.inp,width:"90px"}} value={it.annee} onChange={e=>setImportTrac(x=>({...x,annee:e.target.value,analyse:null,etape:"choix"}))}/></div>
+                    <div><div style={s.lbl}>Campagne du fichier</div><input style={{...s.inp,width:"90px"}} value={it.annee} onChange={e=>setImportTrac(x=>({...x,annee:e.target.value,analyse:null,etape:"choix"}))}/></div>
                     <label style={{...s.btnSm,cursor:"pointer"}}>
                       {it.chargement?"Lecture…":"Choisir le fichier Excel"}
                       <input type="file" accept=".xlsx" style={{display:"none"}} onChange={async e=>{
@@ -4840,19 +4969,31 @@ export default function App() {
                   </div>
                   {an&&(<>
                     <div style={{display:"flex",gap:"14px",alignItems:"center",flexWrap:"wrap",margin:"12px 0 8px"}}>
-                      <label style={{fontSize:"12px",display:"flex",gap:"5px",alignItems:"center",cursor:"pointer"}}><input type="checkbox" checked={it.nommer} onChange={e=>setImportTrac(x=>({...x,nommer:e.target.checked}))}/> Nommer les vins {an.annee} (rattache les notes)</label>
+                      <label style={{fontSize:"12px",display:"flex",gap:"5px",alignItems:"center",cursor:"pointer"}}><input type="checkbox" checked={it.nommer} onChange={e=>setImportTrac(x=>({...x,nommer:e.target.checked}))}/> Nommer les vins de la campagne {an.annee} (rattache les notes)</label>
                       <label style={{fontSize:"12px",display:"flex",gap:"5px",alignItems:"center",cursor:"pointer"}}><input type="checkbox" checked={it.remplacer} onChange={e=>setImportTrac(x=>({...x,remplacer:e.target.checked}))}/> Remplacer les valeurs déjà renseignées (sinon : compléter seulement les vides)</label>
+                      {an.colNote&&(()=>{ const {du,au}=periodeVendange(an.annee); const sess = it.sessionNotes??`Campagne ${an.annee} (fichier de traçabilité)`; const dt = it.dateNotes??`${parseInt(an.annee)+1}-03-01`; const horsPeriode = dt<du || dt>au;
+                        return (
+                        <div style={{width:"100%",display:"flex",gap:"10px",alignItems:"flex-end",flexWrap:"wrap",background:"#eef4ea",borderRadius:"6px",padding:"8px 10px"}}>
+                          <label style={{fontSize:"12px",display:"flex",gap:"5px",alignItems:"center",cursor:"pointer"}}><input type="checkbox" checked={it.notes??true} onChange={e=>setImportTrac(x=>({...x,notes:e.target.checked}))}/> Importer la colonne « {an.colNote} » comme notes de dégustation ({res.filter(r=>r.trouve&&r.note!=null).length})</label>
+                          <div><div style={s.lbl}>Nom de la session</div><input style={{...s.inp,width:"230px"}} value={sess} onChange={e=>setImportTrac(x=>({...x,sessionNotes:e.target.value}))}/></div>
+                          <div><div style={s.lbl}>Date de la dégustation</div><input type="date" style={{...s.inp,width:"150px",...(horsPeriode?{borderColor:"#cc2222"}:{})}} value={dt} onChange={e=>setImportTrac(x=>({...x,dateNotes:e.target.value}))}/></div>
+                          <span style={{fontSize:"10px",color:horsPeriode?"#cc2222":"#6a5838",paddingBottom:"8px"}}>{horsPeriode?`La date doit être entre le ${fmt(du)} et le ${fmt(au)} pour être rattachée à la campagne ${an.annee}.`:"Mettez la vraie date de la dégustation si vous la connaissez."}</span>
+                        </div>); })()}
                       <select style={{...s.sel,maxWidth:"200px"}} value={it.filtre} onChange={e=>setImportTrac(x=>({...x,filtre:e.target.value}))}>
                         <option value="tous">Toutes les lignes ({res.length})</option>
                         <option value="changements">Seulement les changements</option>
                         <option value="absents">Fûts non trouvés ({absents.length})</option>
                       </select>
-                      <button style={{...s.btn,marginLeft:"auto"}} onClick={()=>appliquerImportTracabilite(an,{remplacer:it.remplacer,nommer:it.nommer})}>Appliquer</button>
+                      <button style={{...s.btn,marginLeft:"auto"}} onClick={()=>{
+                        const {du,au}=periodeVendange(an.annee); const dt = it.dateNotes??`${parseInt(an.annee)+1}-03-01`;
+                        if(an.colNote && (it.notes??true) && (dt<du||dt>au)) return alert(`La date des notes doit être entre le ${fmt(du)} et le ${fmt(au)}.`);
+                        appliquerImportTracabilite(an,{remplacer:it.remplacer,nommer:it.nommer,notes:an.colNote&&(it.notes??true),sessionNotes:(it.sessionNotes??`Campagne ${an.annee} (fichier de traçabilité)`).trim()||`Campagne ${an.annee} (fichier de traçabilité)`,dateNotes:dt});
+                      }}>Appliquer</button>
                     </div>
                     <div style={{maxHeight:"420px",overflow:"auto",border:"0.5px solid #e0d4bc",borderRadius:"6px"}}>
                       <table style={{width:"100%",borderCollapse:"collapse",fontSize:"11px"}}>
                         <thead style={{position:"sticky",top:0,background:"#F0EDE8"}}><tr>
-                          {["N° fût","Vin "+an.annee+" (fichier → campagne du fût)","Notes "+an.annee,"Tonnelier","Année fût","Grain","Chauffe","Section du fichier"].map(h=><th key={h} style={{textAlign:"left",padding:"6px 8px",fontSize:"9px",textTransform:"uppercase",letterSpacing:"0.05em",color:"#8a7248"}}>{h}</th>)}
+                          {["N° fût","Vin de la campagne "+an.annee+" (fichier → fût)",`Notes de la campagne ${an.annee}`,...(an.colNote?["Note fichier"]:[]),"Tonnelier","Année fût","Grain","Chauffe","Section du fichier"].map(h=><th key={h} style={{textAlign:"left",padding:"6px 8px",fontSize:"9px",textTransform:"uppercase",letterSpacing:"0.05em",color:"#8a7248"}}>{h}</th>)}
                         </tr></thead>
                         <tbody>
                           {lignesAff.map(r=>{
@@ -4872,9 +5013,10 @@ export default function App() {
                                     : !r.trouve ? r.den
                                     : !r.camp ? <span>{r.den} <span style={{color:"#c47800"}}>(aucune campagne en {an.annee})</span></span>
                                     : (r.camp.nom===r.den || r.equivalent) ? <span style={{color:"#6a5838"}}>{r.camp.nom} ✓</span>
-                                    : <span><span style={{color:"#9a8870"}}>{r.camp.identifie?r.camp.nom:"non identifié"}</span> <b style={{color:it.nommer&&(it.remplacer||!nomSaisiPourCampagne(r.t,r.camp))?"#185FA5":"#c47800"}}>→ {r.den}</b></span>}
+                                    : <span><span style={{color:"#9a8870"}}>{r.camp.identifie?r.camp.nom:"non identifié"}</span> <b style={{color:it.nommer&&(it.remplacer||!(r.t.vinsNommes||[]).some(v=>String(v.millesime)===String(an.annee)))?"#185FA5":"#c47800"}}>→ {r.den}</b></span>}
                                 </td>
                                 <td style={{padding:"5px 8px",textAlign:"center",color:"#6a5838"}}>{r.trouve?r.nbNotesY:"-"}</td>
+                                {an.colNote&&<td style={{padding:"5px 8px",textAlign:"center",fontFamily:"monospace",fontWeight:600,color:r.note!=null?"#2d6a00":"#9a8870"}} title={r.noteBrute}>{r.note!=null?r.note:(r.noteBrute?`(${r.noteBrute})`:"-")}</td>}
                                 <td style={{padding:"5px 8px"}}>{cel("tonnelier")}</td>
                                 <td style={{padding:"5px 8px"}}>{cel("anneeFut")}</td>
                                 <td style={{padding:"5px 8px"}}>{cel("grain")}</td>
