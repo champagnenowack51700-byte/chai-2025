@@ -4314,16 +4314,34 @@ export default function App() {
 
   const selectedT   = selectedFut ? getTonneau(selectedFut) : null;
   const groupeActif = groupeDeVue(view);
+  // Désarchivage automatique des notes archivées avec l'ancienne fonction « Archiver une période »
+  const desarchivageFait = React.useRef(false);
+  useEffect(()=>{
+    if(!firebaseLoaded || desarchivageFait.current) return;
+    const arch = degustations.filter(d=>d.archivee);
+    if(!arch.length) return;
+    desarchivageFait.current = true;
+    const maj = arch.map(d=>{ const {archiveeLe, ...r} = d; return {...r, archivee:false}; });
+    const ids = new Set(maj.map(d=>d.id));
+    setDegustations(prev=>prev.map(d=>ids.has(d.id)?maj.find(x=>x.id===d.id):d));
+    maj.forEach(d=>saveDegustation(d));
+  }, [firebaseLoaded, degustations]);
   const [notesRepliees, setNotesRepliees] = useState({});   // fiche fût : sessions de dégustation repliées / dépliées
   const [menuOuvert, setMenuOuvert] = useState(null);   // rubrique dont le menu déroulant est ouvert
   const selectedP   = selectedT ? Math.round((selectedT.contenuActuel/selectedT.volume)*100) : 0;
   const selectedMvts= selectedT ? mouvements.filter(m=>m.futSource?.includes(selectedT.id)||m.futDest===selectedT.id) : [];
+  // L'archivage a été retiré (08/12/2026) : toutes les notes sont visibles
+  const degVisibles = degustations;
+  // Campagne d'une note = millésime du vin dégusté (et non l'année de la dégustation)
+  const campagneDeDeg = (d) => { const c = campagneDeNote(d); return String(c?.mill || c?.vendangeDeduite || campagneAnneeDe(d.date) || "?"); };
+  const anneesDeg = [...new Set(degVisibles.map(campagneDeDeg))].sort().reverse();
+  const anneeDegEff = anneesDeg.includes(filterDegAnnee) ? filterDegAnnee : (anneesDeg.find(y=>y!=="?") || anneesDeg[0] || "");
   const futsAvecNotes = tonneaux.filter(t=>notesForFut(t.id).length>0);
   const cuveeOptions  = [...new Set(futsAvecNotes.map(t=>t.denomination))].sort();
   const fabricOptions = [...new Set(futsAvecNotes.map(t=>t.tonnelier).filter(Boolean))].sort();
   const futsAvecNotesFiltres = futsAvecNotes.filter(t=>{
     const notesT = notesForFut(t.id);
-    if(filterDegAnnee && !notesT.some(d=>d.date?.slice(0,4)===filterDegAnnee)) return false;
+    if(anneeDegEff && !notesT.some(d=>campagneDeDeg(d)===anneeDegEff)) return false;
     if(filterDegSessionG && !notesT.some(d=>d.session===filterDegSessionG)) return false;
     return true;
   });
@@ -4347,7 +4365,6 @@ export default function App() {
   // Classement des dégustations : une ligne par VIN dégusté (fût + vin présent au moment de la note),
   // pour que les notes d'un ancien vin ne soient pas affichées sous le nom de la cuvée actuelle.
   // Notes visibles sur la page Dégustation (les notes archivées sont masquées sauf si on demande à les voir)
-  const degVisibles = voirArchivesDeg ? degustations : degustations.filter(d=>!d.archivee);
   const notesDansPeriode = (du, au) => degustations.filter(d=>{ const x=String(d.date||"").slice(0,10); return x && x>=du && x<=au; });
   const telechargerCSV = (nom, lignes) => {
     const csv = "\ufeff"+lignes.map(l=>l.map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(";")).join("\n");
@@ -4405,7 +4422,7 @@ export default function App() {
     const moy = (arr) => arr.length ? arr.reduce((a,b)=>a+b,0)/arr.length : null;
     const groupes = {};
     degVisibles.forEach(d=>{
-      if(filterDegAnnee && (d.date?.slice(0,4)||"?")!==filterDegAnnee) return;
+      if(anneeDegEff && campagneDeDeg(d)!==anneeDegEff) return;
       if(filterDegSessionG && d.session!==filterDegSessionG) return;
       const t = tonneaux.find(x=>x.id===d.futId); if(!t) return;
       const c = campagneDeNote(d);
@@ -6900,9 +6917,6 @@ export default function App() {
                   <button style={{...s.ghost,...(showCompareDeg?{borderColor:"#185FA5",color:"#185FA5"}:{})}} onClick={()=>{setShowCompareDeg(v=>!v);setShowArchiveDeg(false);setShowPalmares(false);}}>
                     <i className="ti ti-arrows-left-right" style={{marginRight:"4px"}}/>Comparer deux sessions
                   </button>
-                  <button style={{...s.ghost,...(showArchiveDeg?{borderColor:"#7a5200",color:"#7a5200"}:{})}} onClick={()=>{setShowArchiveDeg(v=>!v);setShowCompareDeg(false);setShowPalmares(false);}}>
-                    <i className="ti ti-archive" style={{marginRight:"4px"}}/>Archiver une période
-                  </button>
                   <button style={s.ghost} onClick={()=>{setBulkDateForm({session:"",date:new Date().toISOString().slice(0,10)});setShowBulkDateForm(true);}}>
                     <i className="ti ti-calendar" style={{marginRight:"4px"}}/>Corriger une date de session
                   </button>
@@ -6911,41 +6925,6 @@ export default function App() {
                   </button>
                 </div>
               </div>
-
-              {/* Archivage d'une période */}
-              {showArchiveDeg&&(()=>{
-                const nb = notesDansPeriode(archDegDu, archDegAu);
-                const nbNon = nb.filter(d=>!d.archivee).length, nbArch = nb.filter(d=>d.archivee).length;
-                return (
-                  <div style={{...s.card,marginBottom:"14px",borderLeft:"3px solid #b8860b"}}>
-                    <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50",marginBottom:"4px"}}>Archiver les dégustations d'une période</div>
-                    <div style={{fontSize:"11px",color:"#9a8870",marginBottom:"10px"}}>Les notes archivées disparaissent de cette page (classement, onglets, statistiques) mais restent dans la fiche de chaque fût. Un fichier CSV est téléchargé au moment de l'archivage.</div>
-                    <div style={{display:"flex",gap:"10px",alignItems:"flex-end",flexWrap:"wrap"}}>
-                      <div><div style={s.lbl}>Du</div><input type="date" style={{...s.inp,width:"150px"}} value={archDegDu} onChange={e=>setArchDegDu(e.target.value)}/></div>
-                      <div><div style={s.lbl}>Au</div><input type="date" style={{...s.inp,width:"150px"}} value={archDegAu} onChange={e=>setArchDegAu(e.target.value)}/></div>
-                      <div style={{display:"flex",flexDirection:"column",gap:"4px"}}>
-                        {[0,1,2].map(k=>{ const a=new Date().getFullYear()-1-k; return (
-                          <button key={a} type="button" style={{...s.ghostSm,fontSize:"10px"}} onClick={()=>{setArchDegDu(a+"-01-01");setArchDegAu(a+"-12-31");}}>Année {a}</button>
-                        ); })}
-                      </div>
-                      <div style={{fontSize:"12px",color:"#2C3E50",paddingBottom:"8px"}}>
-                        <b>{nbNon}</b> note(s) à archiver{nbArch?` · ${nbArch} déjà archivée(s)`:""}
-                        {nb.length>0&&<div style={{fontSize:"10px",color:"#9a8870"}}>sessions : {[...new Set(nb.map(d=>d.session))].join(", ")}</div>}
-                      </div>
-                      <div style={{marginLeft:"auto",display:"flex",gap:"6px"}}>
-                        {nbArch>0&&<button type="button" style={s.ghostSm} onClick={()=>archiverPeriodeDeg(false)}>Désarchiver la période</button>}
-                        <button type="button" style={{...s.btn,opacity:nbNon?1:0.5}} disabled={!nbNon} onClick={()=>archiverPeriodeDeg(true)}>Archiver {nbNon} note(s)</button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-              {degustations.some(d=>d.archivee)&&(
-                <label style={{display:"inline-flex",alignItems:"center",gap:"6px",fontSize:"11px",color:"#7a6840",marginBottom:"10px",cursor:"pointer"}}>
-                  <input type="checkbox" checked={voirArchivesDeg} onChange={e=>setVoirArchivesDeg(e.target.checked)}/>
-                  Afficher aussi les notes archivées ({degustations.filter(d=>d.archivee).length})
-                </label>
-              )}
 
               {/* Palmarès des fûts (toutes campagnes) */}
               {showPalmares&&(()=>{
@@ -7145,14 +7124,14 @@ export default function App() {
 
               {/* Onglets campagne */}
               {(()=>{
-                const allYearsG = [...new Set(degVisibles.map(d=>d.date?.slice(0,4)||"?"))].sort().reverse();
-                const allSessionsG = [...new Set(degVisibles.filter(d=>d.date?.slice(0,4)===filterDegAnnee).map(d=>d.session))].sort().reverse();
+                const allYearsG = anneesDeg;
+                const allSessionsG = [...new Set(degVisibles.filter(d=>campagneDeDeg(d)===anneeDegEff).map(d=>d.session))].sort().reverse();
                 return (
                   <div>
                     <div style={{display:"flex",gap:"0",marginBottom:"8px",borderBottom:"1px solid #d4c4a0",flexWrap:"wrap"}}>
                       {allYearsG.map(y=>(
-                        <button key={y} onClick={()=>{setFilterDegAnnee(y);setFilterDegSessionG("");}} style={{padding:"6px 14px",border:"none",borderBottom:filterDegAnnee===y?"2px solid #b8860b":"2px solid transparent",background:"transparent",color:filterDegAnnee===y?"#2C3E50":"#9a8870",fontWeight:filterDegAnnee===y?500:400,fontSize:"13px",cursor:"pointer",fontFamily:"Georgia,serif"}}>
-                          {y} <span style={{fontSize:"10px",color:"#9a8870"}}>({degVisibles.filter(d=>d.date?.slice(0,4)===y).length})</span>
+                        <button key={y} onClick={()=>{setFilterDegAnnee(y);setFilterDegSessionG("");}} style={{padding:"6px 14px",border:"none",borderBottom:anneeDegEff===y?"2px solid #b8860b":"2px solid transparent",background:"transparent",color:anneeDegEff===y?"#2C3E50":"#9a8870",fontWeight:anneeDegEff===y?500:400,fontSize:"13px",cursor:"pointer",fontFamily:"Georgia,serif"}}>
+                          {y==="?"?"Campagne inconnue":`Campagne ${y}`} <span style={{fontSize:"10px",color:"#9a8870"}}>({degVisibles.filter(d=>campagneDeDeg(d)===y).length})</span>
                         </button>
                       ))}
                     </div>
@@ -7162,7 +7141,7 @@ export default function App() {
                       </button>
                       {allSessionsG.map(s=>(
                         <button key={s} onClick={()=>setFilterDegSessionG(s)} style={{padding:"4px 10px",border:"none",borderBottom:filterDegSessionG===s?"2px solid #b8860b":"2px solid transparent",background:"transparent",color:filterDegSessionG===s?"#2C3E50":"#9a8870",fontSize:"11px",cursor:"pointer"}}>
-                          {s} ({degVisibles.filter(d=>d.date?.slice(0,4)===filterDegAnnee&&d.session===s).length})
+                          {s} ({degVisibles.filter(d=>campagneDeDeg(d)===anneeDegEff&&d.session===s).length})
                         </button>
                       ))}
                     </div>}
