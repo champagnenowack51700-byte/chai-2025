@@ -4142,8 +4142,7 @@ export default function App() {
             <div style={{display:"flex",alignItems:"center",gap:"5px"}}>
               {hasNotes && t.statut!=="vide" && <span style={{fontSize:"10px",color:apc.color,fontWeight:600}} title="Note du vin actuel">{ng?.toFixed(1)}*</span>}
               {(()=>{ const nm=noteMoyenneFut(t.id); return nm ? <span title={`Moyennes du fût (${nm.nbCampagnes} campagne(s)) — Note G ${nm.moy.toFixed(2)}${rangsPalmares[t.id]?.moy?` (${rangsPalmares[t.id].moy.rang}e/${rangsPalmares[t.id].moy.total})`:""} · Boisé ${nm.boise!=null?nm.boise.toFixed(2):"-"} · Longueur ${nm.longueur!=null?nm.longueur.toFixed(2):"-"}`} style={{fontSize:"9px",background:"#fff",border:`1px solid ${couleurNote(nm.moy)}`,color:couleurNote(nm.moy),borderRadius:"8px",padding:"0 5px",fontWeight:700,fontFamily:"monospace"}}>Ø{nm.moy.toFixed(1)}</span> : null; })()}
-              {(()=>{ const a=derniereAnalyseActuelle(t.id, estAnaMalo); const st=a&&statutMaloDe(a); if(!st) return null; const m=STATUTS_MALO[st]; return <span title={`Malo : ${m.lbl} — analyse du ${fmt(a.date)}${a.valeurs?.malique!=null?`, acide malique ${fmtValAna(a,"malique")} g/L`:""}`} style={{fontSize:"9px",background:m.bg,color:m.c,borderRadius:"8px",padding:"0 5px",fontWeight:600,whiteSpace:"nowrap"}}>{m.ic} malo</span>; })()}
-              {(()=>{ const a=derniereAnalyseActuelle(t.id, estAnaFa); const st=a&&statutFaDe(a); if(!st) return null; const m=STATUTS_FA[st]; return <span title={`Fermentation alcoolique : ${m.lbl} — analyse du ${fmt(a.date)}${a.valeurs?.sucres!=null?`, sucres ${fmtValAna(a,"sucres")} g/L`:""}`} style={{fontSize:"9px",background:m.bg,color:m.c,borderRadius:"8px",padding:"0 5px",fontWeight:600,whiteSpace:"nowrap"}}>{m.ic} FA</span>; })()}
+
               {(parseFloat(t.volumeRI)||0)>0&&<span style={{fontSize:"9px",background:t.appellation==="ri"?"#1a7a40":"#8B0000",color:"#fff",fontFamily:"monospace",borderRadius:"3px",padding:"1px 4px",marginRight:"3px",fontWeight:600}}>{t.appellation==="ri"?"AOC":"RI"}</span>}
               <span style={{fontSize:"11px",fontWeight:600,color:p<20?"#cc2222":p>90?"#1a7a40":apc.color}}>{t.contenuActuel}L</span>
             </div>
@@ -4233,14 +4232,13 @@ export default function App() {
   const VinsSuccessifs = ({futId}) => {
     const camps = [...campagnesDuFut(futId)].reverse();
     const tFut = tonneaux.find(x=>x.id===futId);
-    if(!camps.length || camps.every(c=>!c.notes.length && !c.debut && !c.fin && !c.actuelle && !analysesCampagneFut(futId,c).length))
-      return <div style={{color:"#8a7248",fontSize:"13px",padding:"8px 0"}}>Aucune campagne, note de dégustation ni analyse pour ce fût.</div>;
-    const nbAnaFut = camps.reduce((x,c)=>x+analysesCampagneFut(futId,c).length,0);
+    if(!camps.length || camps.every(c=>!c.notes.length && !c.debut && !c.fin && !c.actuelle))
+      return <div style={{color:"#8a7248",fontSize:"13px",padding:"8px 0"}}>Aucune campagne ni note de dégustation pour ce fût.</div>;
     const coulNote = (v) => v>=4?"#1a7a40":v>=3?"#8B7355":v?"#cc6622":"#9a8870";
     return (
       <div style={{display:"grid",gap:"12px"}}>
         <div style={{fontSize:"11px",color:"#9a8870"}}>
-          Une campagne = un vin dans le fût, du remplissage jusqu'à sa sortie (assemblage, tirage, soutirage ou vidange). {camps.length} campagne(s) · {camps.reduce((x,c)=>x+c.notes.length,0)} note(s){nbAnaFut>0?` · ${nbAnaFut} analyse(s)`:""}{(()=>{ const nm=noteMoyenneFut(futId); return nm?<> · <b style={{color:couleurNote(nm.moy)}}>note moyenne du fût {nm.moy.toFixed(2)}/5</b></>:null; })()}.
+          Une campagne = un vin dans le fût, du remplissage jusqu'à sa sortie (assemblage, tirage, soutirage ou vidange). {camps.length} campagne(s) · {camps.reduce((x,c)=>x+c.notes.length,0)} note(s){(()=>{ const nm=noteMoyenneFut(futId); return nm?<> · <b style={{color:couleurNote(nm.moy)}}>note moyenne du fût {nm.moy.toFixed(2)}/5</b></>:null; })()}.
         </div>
         {camps.map((c,i)=>{
           const sessionsC = [...new Set(c.notes.map(n=>n.session))];
@@ -4288,46 +4286,6 @@ export default function App() {
                       );
                     })}
               </div>
-              {(()=>{
-                const as = analysesCampagneFut(futId, c); if(!as.length) return null;
-                const ks = clesParams(as); const ip = (k) => infoParam(k, as.find(a=>a.libelles?.[k]));
-                const mal = as.filter(estAnaMalo), fa = as.filter(estAnaFa);
-                const nb = (k) => as.filter(a=>a.valeurs?.[k]!=null).length;
-                const kc = nb("malique")>=2 ? "malique" : nb("sucres")>=2 ? "sucres" : nb("densite")>=2 ? "densite" : nb("av")>=2 ? "av" : null;
-                return (
-                  <div style={{marginTop:"10px",borderTop:"0.5px solid #e0d4bc",paddingTop:"8px"}}>
-                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"8px",flexWrap:"wrap",marginBottom:"4px"}}>
-                      <div style={{fontSize:"11px",color:"#185FA5",fontWeight:600,display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap"}}>🧪 Analyses ({as.length})
-                        {mal.length>0&&<BadgeMalo st={statutMaloDe(mal[mal.length-1])} prefixe="Malo" title={`Dernière analyse (${fmt(mal[mal.length-1].date)}) — ${sourceStatutMalo(mal[mal.length-1])}`} petit/>}
-                        {fa.length>0&&<BadgeMalo st={statutFaDe(fa[fa.length-1])} statuts={STATUTS_FA} prefixe="FA" title={`Dernière analyse (${fmt(fa[fa.length-1].date)}) — ${sourceStatutFa(fa[fa.length-1])}`} petit/>}
-                      </div>
-                      {kc&&<div style={{display:"flex",alignItems:"center",gap:"4px",fontSize:"9px",color:"#9a8870"}}>{ip(kc).court}<CourbeMalique liste={as} k={kc}/></div>}
-                    </div>
-                    <div style={{overflowX:"auto"}}>
-                    <table style={{width:"100%",borderCollapse:"collapse",fontSize:"11px"}}>
-                      <thead><tr style={{color:"#8a7248"}}>
-                        {["Date","Labo / type",...ks.map(k=>ip(k).court),...(mal.length?["Malo"]:[]),...(fa.length?["FA"]:[]),""].map((h,j)=><th key={j} style={{textAlign:"left",fontWeight:600,padding:"3px 5px",fontSize:"10px",whiteSpace:"nowrap"}}>{h}</th>)}
-                      </tr></thead>
-                      <tbody>
-                        {as.map(a=>{ const al=alertesAnalyse(a); const pdf=a.pdfId&&pdfDocs.find(p=>p.id===a.pdfId); return (
-                          <tr key={a.id} style={{borderTop:"0.5px solid #eee4d0"}}>
-                            <td style={{padding:"3px 5px",whiteSpace:"nowrap"}}>{fmt(a.date)}</td>
-                            <td style={{padding:"3px 5px",color:"#7a6840"}}>{a.labo||"-"}{a.rapport?` n°${a.rapport}`:""}{a.type?<div style={{fontSize:"9px",color:"#9a8870"}}>{a.type}</div>:null}</td>
-                            {ks.map(k=>{ const x=al.some(z=>z.k===k); return <td key={k} style={{padding:"3px 5px",fontFamily:"monospace",color:x?"#b03a2e":"#2C3E50",fontWeight:x?700:400}}>{fmtValAna(a,k)}</td>; })}
-                            {mal.length>0&&<td style={{padding:"3px 5px"}}>{estAnaMalo(a)?<BadgeMalo st={statutMaloDe(a)} title={sourceStatutMalo(a)} petit/>:null}</td>}
-                            {fa.length>0&&<td style={{padding:"3px 5px"}}>{estAnaFa(a)?<BadgeMalo st={statutFaDe(a)} statuts={STATUTS_FA} title={sourceStatutFa(a)} petit/>:null}</td>}
-                            <td style={{padding:"3px 5px"}}>{pdf?<button type="button" onClick={()=>openPdf(pdf)} style={{background:"none",border:"none",cursor:"pointer",fontSize:"12px",padding:0}} title="Ouvrir le bulletin du labo">📄</button>:null}</td>
-                          </tr>
-                        ); })}
-                      </tbody>
-                    </table>
-                    </div>
-                    {as.filter(a=>(a.commentaires||[]).length).map(a=>(
-                      <div key={a.id} style={{fontSize:"10px",color:"#7a6840",marginTop:"3px",lineHeight:1.4}}><b>{fmt(a.date)} :</b> {a.commentaires.join(" — ")}</div>
-                    ))}
-                  </div>
-                );
-              })()}
             </div>
           );
         })}
@@ -6572,7 +6530,8 @@ export default function App() {
           const valsS = lignes.map(l=>l.der.valeurs?.[S.k]).filter(v=>v!=null);
           const bulletins = pdfDocs.filter(p=>p.categorie==="analyses_labo" && String(p.campagne)===String(camp)).sort((a,b)=>String(b.dateFacture||"").localeCompare(String(a.dateFacture||"")));
           const nbAlertes = lignes.filter(l=>l.al.length || (l.re && l.re<=auj)).length;
-          const ouvrirFut = (futId) => { if(tonneaux.some(t=>t.id===futId)){ setSelectedFut(futId); setView("fiche"); setFicheTab("degustations"); } };
+          // Un clic sur un fût affiche tout son historique d'analyses dans « Toutes les analyses »
+          const ouvrirFut = (futId) => { setAnaRecherche(String(futId)); setAnaOnglet("liste"); };
           const aMaloC = dispos.includes("malo"), aFaC = dispos.includes("fa");
           const exporterCsvAnalyses = () => telechargerCSV(`analyses_campagne_${camp}.csv`, [
             ["fut","vin","date","labo","rapport","type","echantillon","ref_labo", ...paramsC.map(k=>{ const ip=infoP(k); return ip.lbl+(ip.u?` (${ip.u})`:""); }), "statut_malo","statut_FA","commentaires"],
@@ -6831,7 +6790,7 @@ export default function App() {
                         {visibles.map(l=>{
                           const parDate = {}; l.as.forEach(a=>{ parDate[String(a.date).slice(0,10)] = a; });
                           return (
-                            <tr key={l.futId} onClick={()=>ouvrirFut(l.futId)} style={{cursor:l.t?"pointer":"default",borderTop:"0.5px solid #eee4d0"}}>
+                            <tr key={l.futId} onClick={()=>ouvrirFut(l.futId)} style={{cursor:"pointer",borderTop:"0.5px solid #eee4d0"}} title="Voir toutes les analyses de ce fût">
                               <td style={{padding:"6px 8px",fontFamily:"monospace",fontWeight:700,color:"#8B7355",whiteSpace:"nowrap"}}>
                                 {nomContenantAna(l.futId)}
                                 {l.t&&futEstVide(l.t)&&<span style={{fontSize:"9px",color:"#9a4a4a",marginLeft:"4px",fontWeight:400}}>vide</span>}
@@ -6862,7 +6821,7 @@ export default function App() {
                     </table>
                   </div>
                   <div style={{fontSize:"10px",color:"#9a8870",marginTop:"6px",lineHeight:1.5}}>
-                    {ipS.lbl}{ipS.u?` (${ipS.u})`:""} à chaque analyse (↘ baisse depuis l'analyse précédente), puis les autres valeurs de la dernière analyse. Valeurs en rouge : au-delà des seuils d'alerte (volatile ≥ {seuilsAna.avMax}, SO₂ total ≥ {seuilsAna.so2tMax}, pH &lt; {seuilsAna.phMin}). Cliquez sur un fût pour voir toutes ses analyses, campagne par campagne.
+                    {ipS.lbl}{ipS.u?` (${ipS.u})`:""} à chaque analyse (↘ baisse depuis l'analyse précédente), puis les autres valeurs de la dernière analyse. Valeurs en rouge : au-delà des seuils d'alerte (volatile ≥ {seuilsAna.avMax}, SO₂ total ≥ {seuilsAna.so2tMax}, pH &lt; {seuilsAna.phMin}). Cliquez sur un fût pour voir tout son historique d'analyses.
                   </div>
                 </>) : (
                   <div style={{overflow:"auto",maxHeight:"68vh",border:"0.5px solid #e0d4bc",borderRadius:"8px",background:"#fffdf7"}}>
@@ -7537,7 +7496,7 @@ export default function App() {
                 {/* Colonne droite - onglets */}
                 <div style={s.card}>
                   <div style={{display:"flex",borderBottom:"1px solid #cfc0a0",marginBottom:"16px",gap:"0"}}>
-                    {[["historique","Historique"],["degustations",`Vins, dégustations & analyses (${campagnesDuFut(selectedT.id).length})` ]].map(([tab,lbl])=>(
+                    {[["historique","Historique"],["degustations",`Vins & dégustations (${campagnesDuFut(selectedT.id).length})` ]].map(([tab,lbl])=>(
                       <button key={tab} style={s.tabBtn(ficheTab===tab)} onClick={()=>setFicheTab(tab)}>{lbl}</button>
                     ))}
                   </div>
