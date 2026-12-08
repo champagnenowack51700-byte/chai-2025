@@ -2342,6 +2342,8 @@ export default function App() {
     camps.forEach(x=>{ if(x.debut===null || (D && x.debut<=D)) c = x; });
     return c;
   };
+  // Vin présent dans un fût à une date donnée (même logique de campagnes que les dégustations)
+  const vinDuFutAuJour = (futId, date) => { const c = campagneAnalyse({futId, date}); return c && c.identifie ? `${c.nom}${c.mill && !String(c.nom).includes(String(c.mill)) ? ` · ${c.mill}` : ""}` : ""; };
   const triDateAna = (a,b) => String(a.date||"").localeCompare(String(b.date||"")) || String(a.echantillon||"").localeCompare(String(b.echantillon||""));
   const analysesDuFut = (futId) => analyses.filter(a=>a.futId===futId).sort(triDateAna);
   const analysesCampagneFut = (futId, camp) => analysesDuFut(futId).filter(a=>campagneAnalyse(a)?.cle===camp.cle);
@@ -6288,7 +6290,7 @@ export default function App() {
                             <span style={{color:"#4A6274"}}>
                               {src.type==="cuve"
                                 ? "🥃 Cuve — "+(cuvesCuverie.find(c=>c.id===src.id)?.nom||src.id)
-                                : (src.type==="reserve"?"🍷 Réserve ":src.type==="ri"?"🔒 RI ":"🛢 Fût ")+src.id+(tonneaux.find(t=>t.id===src.id)?.denomination?" — "+tonneaux.find(t=>t.id===src.id).denomination:"")
+                                : (src.type==="reserve"?"🍷 Réserve ":src.type==="ri"?"🔒 RI ":"🛢 Fût ")+src.id+((()=>{ const v = src.vinDenomination || vinDuFutAuJour(src.id, a.date); return v ? " — "+v : ""; })())
                               }
                             </span>
                             <span style={{fontWeight:500}}>{src.volume} L</span>
@@ -10529,7 +10531,7 @@ export default function App() {
                     <select style={s.sel} value={src.id} onChange={e=>setAssemblageForm(f=>({...f,sources:f.sources.map((s,j)=>j===i?{...s,id:e.target.value}:s)}))}>
                       <option value="">Sélectionner...</option>
                       {src.type==="tonneau"
-                        ? tonneaux.filter(t=>t.statut!=="vide"&&t.contenuActuel>0).map(t=><option key={t.id} value={t.id}>{t.id} — {t.denomination} ({t.contenuActuel} L)</option>)
+                        ? tonneaux.filter(t=>(t.statut!=="vide"&&t.contenuActuel>0) || t.id===src.id).map(t=><option key={t.id} value={t.id}>{t.id} — {t.id===src.id&&src.vinDenomination?src.vinDenomination:t.denomination} ({t.contenuActuel} L)</option>)
                         : src.type==="reserve"
                         ? tonneaux.filter(t=>t.appellation==="vins_reserve"&&t.contenuActuel>0).map(t=><option key={t.id} value={t.id}>{t.id}{t.denomination?" — "+t.denomination:""} ({t.contenuActuel} L)</option>)
                         : src.type==="ri"
@@ -10621,7 +10623,14 @@ export default function App() {
                   const sourcesValides = assemblageForm.sources.filter(s=>s.id&&s.volume);
                   const isBioAssemblage = bioEffectifAssemblage(assemblageForm);
                   const oldA = editingAssemblage; // null si creation, sinon assemblage en cours de modification
-                  const a = {id: oldA?oldA.id:"asm_"+Date.now(), ...assemblageForm, isBio:isBioAssemblage, timestamp: oldA?oldA.timestamp:new Date().toISOString()};
+                  // Nom du vin de chaque fût source au moment de l'assemblage (gardé même quand le fût sera rempli d'un autre vin)
+                  const sourcesNommees = assemblageForm.sources.map(src=>{
+                    if(src.type==="cuve" || !src.id) return src;
+                    const t = tonneaux.find(x=>x.id===src.id);
+                    const v = src.vinDenomination || (oldA ? vinDuFutAuJour(src.id, assemblageForm.date) : (t ? [t.denomination, t.millesime].filter(Boolean).join(" · ") : ""));
+                    return v ? {...src, vinDenomination:v} : src;
+                  });
+                  const a = {id: oldA?oldA.id:"asm_"+Date.now(), ...assemblageForm, sources:sourcesNommees, isBio:isBioAssemblage, timestamp: oldA?oldA.timestamp:new Date().toISOString()};
                   const destRetoursValides = (assemblageForm.destRetours||[]).filter(r=>r.id&&r.volume);
                   const destRetoursRIValides = (assemblageForm.destRetoursRI||[]).filter(r=>r.id&&r.volume);
                   const oldSourcesValides = oldA ? (oldA.sources||[]).filter(s=>s.id&&s.volume) : [];
