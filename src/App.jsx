@@ -919,7 +919,13 @@ export default function App() {
   const [cmpTousFuts,     setCmpTousFuts]     = useState(false);
   const [cmpTri,          setCmpTri]          = useState("delta"); // delta | fut | noteB
   // Import Excel de traçabilité : null (fermé) | {etape:"choix"|"apercu", annee, analyse, remplacer, nommer, filtre}
-  const [importTrac,      setImportTrac]      = useState(null); // fûts dont la liste "Anciens vins" est dépliée // groupes de mouvements dépliés dans la liste
+  const [importTrac,      setImportTrac]      = useState(null);
+  // Palmarès des fûts (page Dégustation)
+  const [showPalmares,    setShowPalmares]    = useState(false);
+  const [palmTri,         setPalmTri]         = useState("moy");      // moy | boise | longueur
+  const [palmOrdre,       setPalmOrdre]       = useState("desc");
+  const [palmMinCamp,     setPalmMinCamp]     = useState(1);
+  const [palmPleins,      setPalmPleins]      = useState(false); // fûts dont la liste "Anciens vins" est dépliée // groupes de mouvements dépliés dans la liste
   const [groupByStock,     setGroupByStock]     = useState(["cuvee"]);
   const [filterTirageAnnee, setFilterTirageAnnee] = useState("");
   const [showTotauxDetail, setShowTotauxDetail] = useState(false);
@@ -2054,6 +2060,31 @@ export default function App() {
     return {parFut:res, parNote};
   }, [mouvements, degustations, tonneaux, assemblages, tirages, campagnes, vendanges, parcelles, cuvesCuverie, premierJourVendangeParAn]);
   const campagnesDuFut = (futId) => campagnesParFut.parFut[futId] || [];
+  // Note moyenne d'un fût, toutes campagnes : moyenne des moyennes de chaque campagne (chaque vin compte pour 1),
+  // recalculée automatiquement à chaque dégustation
+  const noteMoyenneFut = (futId) => {
+    const camps = campagnesDuFut(futId).filter(c=>c.ng!=null);
+    if(!camps.length) return null;
+    const moy = camps.reduce((a,c)=>a+c.ng,0)/camps.length;
+    const moyDe = (k) => { const v=campagnesDuFut(futId).map(c=>c[k]).filter(x=>x!=null); return v.length ? v.reduce((a,b)=>a+b,0)/v.length : null; };
+    return {moy, boise:moyDe("nb"), longueur:moyDe("nl"), nbCampagnes:camps.length, nbNotes:camps.reduce((a,c)=>a+c.notes.filter(n=>n.noteG).length,0),
+      min:Math.min(...camps.map(c=>c.ng)), max:Math.max(...camps.map(c=>c.ng))};
+  };
+  const couleurNote = (v) => v==null?"#9a8870":v>=4?"#1a7a40":v>=3?"#8B7355":"#cc6622";
+  // Place de chaque fût au palmarès (toutes campagnes) : {futId: {moy:{rang,total}, boise:{...}, longueur:{...}}}
+  const rangsPalmares = React.useMemo(()=>{
+    const res = {};
+    const liste = tonneaux.map(t=>({id:t.id, nm:noteMoyenneFut(t.id)})).filter(x=>x.nm);
+    ["moy","boise","longueur"].forEach(k=>{
+      const tri = liste.filter(x=>x.nm[k]!=null).sort((a,b)=>b.nm[k]-a.nm[k]);
+      tri.forEach((x,i)=>{
+        // ex aequo : même rang
+        const rang = i>0 && tri[i-1].nm[k]===x.nm[k] ? res[tri[i-1].id][k].rang : i+1;
+        (res[x.id] ||= {})[k] = {rang, total:tri.length};
+      });
+    });
+    return res;
+  }, [campagnesParFut, tonneaux]);
   const campagneDeNote = (d) => campagnesParFut.parNote[d.id]?.camp || null;
   // Notes du vin actuellement dans le fût
   const estNoteVinActuel = (d) => !!campagneDeNote(d)?.actuelle;
@@ -2603,13 +2634,13 @@ export default function App() {
   };
 
   const exportTonneauxCSV = () => {
-    const headers = ["ID","Appellation","Denomination","Millesime","Volume (L)","Contenu (L)","Volume RI (L)","Tirable (L)","Marc","Tonnelier","Certif","Statut"];
+    const headers = ["ID","Appellation","Denomination","Millesime","Volume (L)","Contenu (L)","Volume RI (L)","Tirable (L)","Marc","Tonnelier","Certif","Statut","Note moyenne fut","Nb campagnes notees"];
     const rows = [...tonneaux].sort((a,b)=>{
       const appA = getApc(a.appellation).label||a.appellation||"";
       const appB = getApc(b.appellation).label||b.appellation||"";
       if(appA!==appB) return appA.localeCompare(appB);
       return (a.denomination||"").localeCompare(b.denomination||"");
-    }).map(t=>[t.id,getApc(t.appellation).label||t.appellation||"",t.denomination||"",t.millesime||"",t.volume||0,t.contenuActuel||0,(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0)),Math.max(0,(t.contenuActuel||0)-(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0))),t.marc||"",t.tonnelier||"",t.certif||"",t.statut||""]);
+    }).map(t=>[t.id,getApc(t.appellation).label||t.appellation||"",t.denomination||"",t.millesime||"",t.volume||0,t.contenuActuel||0,(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0)),Math.max(0,(t.contenuActuel||0)-(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0))),t.marc||"",t.tonnelier||"",t.certif||"",t.statut||"",(noteMoyenneFut(t.id)?.moy??"")!==""?noteMoyenneFut(t.id).moy.toFixed(2).replace(".",","):"",noteMoyenneFut(t.id)?.nbCampagnes||""]);
     const csv = [headers,...rows].map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(";")).join("\n");
     const blob = new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8;"});
     const url = URL.createObjectURL(blob);
@@ -3741,7 +3772,8 @@ export default function App() {
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",paddingLeft:"6px"}}>
             <span style={{fontSize:"10px",color:"#7a6840"}}>{t.marc?"Marc "+t.marc+" · ":""}{t.millesime||"-"} · {t.volume}L</span>
             <div style={{display:"flex",alignItems:"center",gap:"5px"}}>
-              {hasNotes && t.statut!=="vide" && <span style={{fontSize:"10px",color:apc.color,fontWeight:600}}>{ng?.toFixed(1)}*</span>}
+              {hasNotes && t.statut!=="vide" && <span style={{fontSize:"10px",color:apc.color,fontWeight:600}} title="Note du vin actuel">{ng?.toFixed(1)}*</span>}
+              {(()=>{ const nm=noteMoyenneFut(t.id); return nm ? <span title={`Moyennes du fût (${nm.nbCampagnes} campagne(s)) — Note G ${nm.moy.toFixed(2)}${rangsPalmares[t.id]?.moy?` (${rangsPalmares[t.id].moy.rang}e/${rangsPalmares[t.id].moy.total})`:""} · Boisé ${nm.boise!=null?nm.boise.toFixed(2):"-"} · Longueur ${nm.longueur!=null?nm.longueur.toFixed(2):"-"}`} style={{fontSize:"9px",background:"#fff",border:`1px solid ${couleurNote(nm.moy)}`,color:couleurNote(nm.moy),borderRadius:"8px",padding:"0 5px",fontWeight:700,fontFamily:"monospace"}}>Ø{nm.moy.toFixed(1)}</span> : null; })()}
               {(parseFloat(t.volumeRI)||0)>0&&<span style={{fontSize:"9px",background:t.appellation==="ri"?"#1a7a40":"#8B0000",color:"#fff",fontFamily:"monospace",borderRadius:"3px",padding:"1px 4px",marginRight:"3px",fontWeight:600}}>{t.appellation==="ri"?"AOC":"RI"}</span>}
               <span style={{fontSize:"11px",fontWeight:600,color:p<20?"#cc2222":p>90?"#1a7a40":apc.color}}>{t.contenuActuel}L</span>
             </div>
@@ -3837,7 +3869,7 @@ export default function App() {
     return (
       <div style={{display:"grid",gap:"12px"}}>
         <div style={{fontSize:"11px",color:"#9a8870"}}>
-          Une campagne = un vin dans le fût, du remplissage jusqu'à sa sortie (assemblage, tirage, soutirage ou vidange). {camps.length} campagne(s) · {camps.reduce((x,c)=>x+c.notes.length,0)} note(s).
+          Une campagne = un vin dans le fût, du remplissage jusqu'à sa sortie (assemblage, tirage, soutirage ou vidange). {camps.length} campagne(s) · {camps.reduce((x,c)=>x+c.notes.length,0)} note(s){(()=>{ const nm=noteMoyenneFut(futId); return nm?<> · <b style={{color:couleurNote(nm.moy)}}>note moyenne du fût {nm.moy.toFixed(2)}/5</b></>:null; })()}.
         </div>
         {camps.map((c,i)=>{
           const sessionsC = [...new Set(c.notes.map(n=>n.session))];
@@ -6041,14 +6073,17 @@ export default function App() {
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"14px"}}>
                 <div style={{fontSize:"13px",color:"#7a6840"}}>{degVisibles.length} notes · {[...new Set(degVisibles.map(d=>d.session))].length} sessions · {futsAvecNotes.length} fûts avec leur vin actuel dégusté</div>
 
-                <div style={{display:"flex",gap:"8px"}}>
+                <div style={{display:"flex",gap:"8px",flexWrap:"wrap",justifyContent:"flex-end"}}>
                   <button style={s.ghost} onClick={()=>setShowImport(true)}>
                     <i className="ti ti-file-import" style={{marginRight:"4px"}}/>Importer (CSV)
                   </button>
-                  <button style={{...s.ghost,...(showCompareDeg?{borderColor:"#185FA5",color:"#185FA5"}:{})}} onClick={()=>{setShowCompareDeg(v=>!v);setShowArchiveDeg(false);}}>
+                  <button style={{...s.ghost,...(showPalmares?{borderColor:"#b8860b",color:"#7a5200"}:{})}} onClick={()=>{setShowPalmares(v=>!v);setShowCompareDeg(false);setShowArchiveDeg(false);}}>
+                    🏆 Palmarès des fûts
+                  </button>
+                  <button style={{...s.ghost,...(showCompareDeg?{borderColor:"#185FA5",color:"#185FA5"}:{})}} onClick={()=>{setShowCompareDeg(v=>!v);setShowArchiveDeg(false);setShowPalmares(false);}}>
                     <i className="ti ti-arrows-left-right" style={{marginRight:"4px"}}/>Comparer deux sessions
                   </button>
-                  <button style={{...s.ghost,...(showArchiveDeg?{borderColor:"#7a5200",color:"#7a5200"}:{})}} onClick={()=>{setShowArchiveDeg(v=>!v);setShowCompareDeg(false);}}>
+                  <button style={{...s.ghost,...(showArchiveDeg?{borderColor:"#7a5200",color:"#7a5200"}:{})}} onClick={()=>{setShowArchiveDeg(v=>!v);setShowCompareDeg(false);setShowPalmares(false);}}>
                     <i className="ti ti-archive" style={{marginRight:"4px"}}/>Archiver une période
                   </button>
                   <button style={s.ghost} onClick={()=>{setBulkDateForm({session:"",date:new Date().toISOString().slice(0,10)});setShowBulkDateForm(true);}}>
@@ -6094,6 +6129,124 @@ export default function App() {
                   Afficher aussi les notes archivées ({degustations.filter(d=>d.archivee).length})
                 </label>
               )}
+
+              {/* Palmarès des fûts (toutes campagnes) */}
+              {showPalmares&&(()=>{
+                const lignes = tonneaux.map(t=>({t, nm:noteMoyenneFut(t.id)}))
+                  .filter(x=>x.nm && x.nm.nbCampagnes>=palmMinCamp && (!palmPleins || !futEstVide(x.t)));
+                const val = (x) => palmTri==="boise" ? x.nm.boise : palmTri==="longueur" ? x.nm.longueur : x.nm.moy;
+                const tri = [...lignes].filter(x=>val(x)!=null).sort((a,b)=> palmOrdre==="desc" ? val(b)-val(a) : val(a)-val(b));
+                const f2 = (v)=>v!=null?v.toFixed(2):"-";
+                const lblTri = {moy:"Note G", boise:"Boisé", longueur:"Longueur"}[palmTri];
+                // Par tonnelier : moyenne des moyennes de ses fûts
+                const parTonn = {};
+                lignes.forEach(x=>{ const k=x.t.tonnelier?normTonnelier(x.t.tonnelier).replace(/^./,c=>c.toUpperCase()).replace(/ (\w)/g,(m,c)=>" "+c.toUpperCase()):"(non renseigné)"; (parTonn[k] ||= []).push(x); });
+                const moyL = (arr,f)=>{ const v=arr.map(f).filter(x=>x!=null); return v.length?v.reduce((a,b)=>a+b,0)/v.length:null; };
+                const tonn = Object.entries(parTonn).map(([k,arr])=>({k, n:arr.length, g:moyL(arr,x=>x.nm.moy), b:moyL(arr,x=>x.nm.boise), l:moyL(arr,x=>x.nm.longueur)}))
+                  .filter(x=>(palmTri==="boise"?x.b:palmTri==="longueur"?x.l:x.g)!=null)
+                  .sort((a,b)=>{ const va=palmTri==="boise"?a.b:palmTri==="longueur"?a.l:a.g, vb=palmTri==="boise"?b.b:palmTri==="longueur"?b.l:b.g; return palmOrdre==="desc"?vb-va:va-vb; });
+                const medaille = (i)=> i===0?"🥇":i===1?"🥈":i===2?"🥉":`${i+1}`;
+                const th = (h)=><th key={h} style={{textAlign:"left",padding:"7px 9px",fontSize:"10px",letterSpacing:"0.06em",textTransform:"uppercase",color:"#8a7248",fontWeight:600,whiteSpace:"nowrap"}}>{h}</th>;
+                const cellNote = (v,actif,coul)=><td style={{padding:"7px 9px",fontFamily:"monospace",fontWeight:actif?700:400,color:coul||(actif?"#1a1205":"#6a5838"),background:actif?"#fbf3df":"transparent"}}>{f2(v)}</td>;
+                return (
+                  <div style={{...s.card,marginBottom:"14px",borderLeft:"3px solid #b8860b"}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:"8px",marginBottom:"8px"}}>
+                      <div>
+                        <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50"}}>🏆 Palmarès des fûts — toutes campagnes</div>
+                        <div style={{fontSize:"11px",color:"#9a8870"}}>Moyenne des moyennes de chaque campagne (chaque vin compte pour 1). Mis à jour à chaque dégustation.</div>
+                      </div>
+                      <button type="button" style={s.ghostSm} onClick={()=>telechargerCSV("palmares_futs.csv",[["rang","fut","tonnelier","annee_fut","grain","chauffe","note_g","boise","longueur","nb_campagnes","statut"],
+                        ...tri.map((x,i)=>[i+1,x.t.id,x.t.tonnelier||"",x.t.anneeFut||"",x.t.grain||"",x.t.chauffe||"",f2(x.nm.moy).replace(".",","),f2(x.nm.boise).replace(".",","),f2(x.nm.longueur).replace(".",","),x.nm.nbCampagnes,futEstVide(x.t)?"vide":"plein"])])}>Exporter (CSV)</button>
+                    </div>
+                    <div style={{display:"flex",gap:"10px",alignItems:"flex-end",flexWrap:"wrap",marginBottom:"12px"}}>
+                      <div><div style={s.lbl}>Classer par</div>
+                        <div style={{display:"flex",gap:"4px"}}>
+                          {[["moy","Note G"],["boise","Boisé"],["longueur","Longueur"]].map(([k,l])=>(
+                            <button key={k} type="button" onClick={()=>setPalmTri(k)} style={{padding:"5px 12px",borderRadius:"5px",cursor:"pointer",fontSize:"12px",border:`1px solid ${palmTri===k?"#b8860b":"#d4c4a0"}`,background:palmTri===k?"#f5e8cc":"transparent",color:palmTri===k?"#7a5200":"#7a6840",fontWeight:palmTri===k?600:400}}>{l}</button>
+                          ))}
+                        </div></div>
+                      <div><div style={s.lbl}>Ordre</div>
+                        <select style={s.sel} value={palmOrdre} onChange={e=>setPalmOrdre(e.target.value)}>
+                          <option value="desc">Du plus haut au plus bas</option>
+                          <option value="asc">Du plus bas au plus haut</option>
+                        </select></div>
+                      <div><div style={s.lbl}>Campagnes notées (minimum)</div>
+                        <select style={s.sel} value={palmMinCamp} onChange={e=>setPalmMinCamp(parseInt(e.target.value))}>
+                          {[1,2,3].map(n=><option key={n} value={n}>{n} ou plus</option>)}
+                        </select></div>
+                      <label style={{display:"flex",alignItems:"center",gap:"5px",fontSize:"11px",color:"#7a6840",paddingBottom:"8px",cursor:"pointer"}}>
+                        <input type="checkbox" checked={palmPleins} onChange={e=>setPalmPleins(e.target.checked)}/> fûts pleins seulement
+                      </label>
+                      <span style={{marginLeft:"auto",fontSize:"11px",color:"#9a8870",paddingBottom:"8px"}}>{tri.length} fût(s) classé(s)</span>
+                    </div>
+
+                    {/* Podium */}
+                    {tri.length>0&&<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:"10px",marginBottom:"14px"}}>
+                      {tri.slice(0,3).map((x,i)=>(
+                        <div key={x.t.id} onClick={()=>{setSelectedFut(x.t.id);setView("fiche");setFicheTab("degustations");}}
+                          style={{cursor:"pointer",background:i===0?"#fbf3df":"#F8F6F2",border:`1px solid ${i===0?"#e0c050":"#e0d4bc"}`,borderRadius:"8px",padding:"10px 12px"}}>
+                          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                            <span style={{fontSize:"20px"}}>{medaille(i)}</span>
+                            <span style={{fontSize:"22px",fontWeight:700,fontFamily:"monospace",color:palmTri==="moy"?couleurNote(val(x)):"#2C3E50"}}>{f2(val(x))}</span>
+                          </div>
+                          <div style={{fontWeight:700,color:"#8B7355",fontFamily:"monospace",fontSize:"14px"}}>{x.t.id}</div>
+                          <div style={{fontSize:"11px",color:"#6a5838"}}>{[x.t.tonnelier, x.t.anneeFut, x.t.grain, x.t.chauffe].filter(Boolean).join(" · ")||"critères non renseignés"}</div>
+                          <div style={{fontSize:"10px",color:"#9a8870",marginTop:"3px"}}>G {f2(x.nm.moy)} · B {f2(x.nm.boise)} · L {f2(x.nm.longueur)} · {x.nm.nbCampagnes} campagne(s)</div>
+                        </div>
+                      ))}
+                    </div>}
+
+                    <div style={{maxHeight:"420px",overflow:"auto",border:"0.5px solid #e0d4bc",borderRadius:"6px"}}>
+                      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                        <thead style={{position:"sticky",top:0,background:"#F0EDE8"}}><tr>
+                          {["Rang","N° Fût","Tonnelier","Année","Grain","Chauffe"].map(th)}
+                          {["Note G","Boisé","Longueur"].map(h=>th(h+(h===lblTri?" ▾":"")))}
+                          {["Campagnes"].map(th)}
+                        </tr></thead>
+                        <tbody>
+                          {tri.map((x,i)=>(
+                            <tr key={x.t.id} style={{borderTop:"0.5px solid #eee4d0",cursor:"pointer",opacity:futEstVide(x.t)?0.75:1}} onClick={()=>{setSelectedFut(x.t.id);setView("fiche");setFicheTab("degustations");}}>
+                              <td style={{padding:"7px 9px",textAlign:"center"}}>{medaille(i)}</td>
+                              <td style={{padding:"7px 9px",color:"#8B7355",fontWeight:700,fontFamily:"monospace"}}>{x.t.id}{futEstVide(x.t)&&<span style={{fontSize:"9px",color:"#9a4a4a",marginLeft:"4px"}}>vide</span>}</td>
+                              <td style={{padding:"7px 9px"}}>{x.t.tonnelier||"-"}</td>
+                              <td style={{padding:"7px 9px",color:"#6a5838"}}>{x.t.anneeFut||"-"}</td>
+                              <td style={{padding:"7px 9px",color:"#6a5838"}}>{x.t.grain||"-"}</td>
+                              <td style={{padding:"7px 9px",color:"#6a5838"}}>{x.t.chauffe||"-"}</td>
+                              {cellNote(x.nm.moy, palmTri==="moy", couleurNote(x.nm.moy))}
+                              {cellNote(x.nm.boise, palmTri==="boise")}
+                              {cellNote(x.nm.longueur, palmTri==="longueur")}
+                              <td style={{padding:"7px 9px",color:"#7a6840",whiteSpace:"nowrap"}}>
+                                {campagnesDuFut(x.t.id).filter(c=>c.ng!=null).map(c=><span key={c.cle} title={c.nom} style={{fontSize:"10px",border:"0.5px solid #d4c4a0",borderRadius:"3px",padding:"0 4px",marginRight:"3px",fontFamily:"monospace"}}>{c.mill||c.vendangeDeduite||"?"} {c.ng.toFixed(1)}</span>)}
+                              </td>
+                            </tr>
+                          ))}
+                          {tri.length===0&&<tr><td colSpan={10} style={{padding:"16px",textAlign:"center",color:"#9a8870"}}>Aucun fût noté avec ces critères.</td></tr>}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Par tonnelier */}
+                    {tonn.length>0&&(<>
+                      <div style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#2C3E50",margin:"16px 0 6px"}}>Palmarès des tonneliers <span style={{fontSize:"11px",color:"#9a8870"}}>(moyenne de leurs fûts classés, par {lblTri})</span></div>
+                      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                        <thead><tr style={{background:"#F0EDE8"}}>{["Rang","Tonnelier","Fûts","Note G","Boisé","Longueur"].map(th)}</tr></thead>
+                        <tbody>
+                          {tonn.map((x,i)=>(
+                            <tr key={x.k} style={{borderTop:"0.5px solid #eee4d0"}}>
+                              <td style={{padding:"6px 9px",textAlign:"center"}}>{medaille(i)}</td>
+                              <td style={{padding:"6px 9px",fontWeight:600,color:"#2C3E50"}}>{x.k}</td>
+                              <td style={{padding:"6px 9px",color:"#7a6840"}}>{x.n}</td>
+                              {cellNote(x.g, palmTri==="moy", couleurNote(x.g))}
+                              {cellNote(x.b, palmTri==="boise")}
+                              {cellNote(x.l, palmTri==="longueur")}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </>)}
+                  </div>
+                );
+              })()}
 
               {/* Comparaison de deux sessions */}
               {showCompareDeg&&(()=>{
@@ -6437,6 +6590,33 @@ export default function App() {
                         {selectedT.statut==="surveillance"?"surveillance":selectedT.statut==="vide"?"vide":"actif"}
                       </span>
                     </div>
+                    {(()=>{ const nm = noteMoyenneFut(selectedT.id); if(!nm) return null;
+                      const camps = campagnesDuFut(selectedT.id).filter(c=>c.ng!=null);
+                      return (
+                        <div style={{background:"#F0EDE8",borderRadius:"8px",padding:"10px 12px",marginBottom:"14px",cursor:"pointer"}} onClick={()=>setFicheTab("degustations")} title="Voir les vins et dégustations">
+                          <div style={{fontSize:"10px",color:"#7a6840",textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:"6px"}}>Moyennes du fût — toutes campagnes</div>
+                          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:"6px",marginBottom:"6px"}}>
+                            {[["Note G",nm.moy,"moy",true],["Boisé",nm.boise,"boise"],["Longueur",nm.longueur,"longueur"]].map(([lbl,v,k,main])=>{
+                              const r = rangsPalmares[selectedT.id]?.[k];
+                              return (
+                                <div key={k} style={{background:"#fff",borderRadius:"6px",padding:"5px 6px",textAlign:"center",border:main?`1px solid ${couleurNote(v)}55`:"0.5px solid #e0d4bc"}}>
+                                  <div style={{fontSize:"9px",color:"#8a7248",textTransform:"uppercase",letterSpacing:"0.05em"}}>{lbl}</div>
+                                  <div style={{fontSize:main?"20px":"16px",fontWeight:700,fontFamily:"monospace",color:main?couleurNote(v):"#2C3E50"}}>{v!=null?v.toFixed(2):"-"}</div>
+                                  {r&&<div style={{fontSize:"9px",color:r.rang<=3?"#7a5200":"#9a8870",fontWeight:r.rang<=3?700:400}} title="Place au palmarès des fûts">{r.rang===1?"🥇":r.rang===2?"🥈":r.rang===3?"🥉":""} {r.rang}{r.rang===1?"er":"e"} / {r.total}</div>}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div style={{fontSize:"10px",color:"#9a8870"}}>{nm.nbCampagnes} campagne(s) · {nm.nbNotes} note(s){nm.nbCampagnes>1?` · de ${nm.min.toFixed(1)} à ${nm.max.toFixed(1)}`:""}</div>
+                          <div style={{display:"flex",gap:"4px",marginTop:"6px",flexWrap:"wrap"}}>
+                            {camps.map(c=>(
+                              <span key={c.cle} title={`${c.nom} — ${c.notes.length} note(s)`} style={{fontSize:"10px",background:"#fff",border:"0.5px solid #d4c4a0",borderRadius:"3px",padding:"1px 6px",fontFamily:"monospace"}}>
+                                {c.mill||c.vendangeDeduite||"?"} <b style={{color:couleurNote(c.ng)}}>{c.ng.toFixed(1)}</b>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ); })()}
                     <div style={{marginBottom:"14px"}}>
                       <div style={{display:"flex",justifyContent:"space-between",fontSize:"10px",color:"#7a6840",marginBottom:"5px"}}>
                         <span>Niveau</span><span style={{color:"#8B7355",fontWeight:600}}>{selectedT.contenuActuel}L / {selectedT.volume}L ({selectedP}%)</span>
