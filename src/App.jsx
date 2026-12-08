@@ -488,6 +488,20 @@ const HIST_TRAITEMENTS = [
   {campagne:"2024",numero:"24",date:"2024-07-10",surface:"8.20 ha",cuivreTotal:400,produits:[{nom:"Bouillie Bordelaise",dose:"1kg/ha",matiereActive:"Cuivre",cuivre:400},{nom:"Nordox",dose:"270g/ha",matiereActive:"Cuivre"}]},
 ];
 
+// Quantité de produit pour un volume de vin, à partir d'un dosage texte ("40 g/hL", "5 mL/hL", "20 mg/L", "0,3 g/L"…)
+const quantiteProduitPourVolume = (dosage, volL) => {
+  const v = parseFloat(volL);
+  const m = String(dosage||"").replace(",",".").match(/([0-9]+(?:\.[0-9]+)?)\s*(kg|g|mg|cl|ml|l)\s*\/\s*(hl|l)/i);
+  if(!m || !(v>0)) return "";
+  const dose = parseFloat(m[1]), u = m[2].toLowerCase(), par = m[3].toLowerCase();
+  let q = dose * (par==="hl" ? v/100 : v);
+  let unite = {kg:"kg",g:"g",mg:"mg",cl:"cL",ml:"mL",l:"L"}[u];
+  if(unite==="mg" && q>=1000){ q/=1000; unite="g"; }
+  if(unite==="g" && q>=1000){ q/=1000; unite="kg"; }
+  if(unite==="mL" && q>=1000){ q/=1000; unite="L"; }
+  return `${String(Math.round(q*100)/100).replace(".",",")} ${unite}`;
+};
+
 // Petite répartition BIO / non BIO affichée sous un total (barre proportionnelle + deux valeurs)
 const RepartitionBio = ({bio=0, nonBio=0, unite="", decimales=2}) => {
   const total = (bio||0)+(nonBio||0);
@@ -739,7 +753,8 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
   const volMvt = (m) => {
     if(m.type==="entonnage") return (m.entonnageFuts||[]).filter(f=>f.futId).map(f=>`${f.futId}: ${f.volume} L`).join("\n") || "-";
     if(m.type==="ouillage" && (m.ouillageDestFuts||[]).some(f=>f.futId)) return (m.ouillageDestFuts||[]).filter(f=>f.futId).map(f=>`${f.futId}: ${f.volume} L`).join("\n");
-    return m.volume ? `${m.volume} L` : "-";
+    if(m.volume) return `${m.volume} L`;
+    return m.volumeFut ? `${m.volumeFut} L (vin traité)` : "-";
   };
   const srcMvt = (m) => {
     if(m.type==="entonnage") return [m.entonnageCuveId?nomCuve(m.entonnageCuveId):"", ...(m.entonnageCuves||[]).filter(c=>c.cuveId).map(c=>nomCuve(c.cuveId))].filter(Boolean).join(", ")||"-";
@@ -755,7 +770,7 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
   d04.file("1_Mouvements_futs_et_cuves.pdf", registre("Traçabilité - mouvements de fûts et cuves", `${mvts.length} mouvement(s)`,
     ["Date","Type","Source","Destination","Volume","Produit / dosage / lot","Opérateur","Notes"],
     mvts.map(m=>[fmtD(m.date)+(String(m.date||"").length>10?` ${String(m.date).slice(11,16)}`:""), typeMvt(m.type), srcMvt(m), destMvt(m), volMvt(m),
-      [m.produit, m.dosage, m.numeroLot?`lot ${m.numeroLot}`:""].filter(Boolean).join(" - ")||"-", m.operateur||"-", m.notes||""])));
+      [m.produit, m.dosage, m.numeroLot?`lot ${m.numeroLot}`:"", m.quantiteProduit?`= ${m.quantiteProduit}`:""].filter(Boolean).join(" - ")||"-", m.operateur||"-", m.notes||""])));
   const asms = (data.assemblages||[]).filter(a=>dansPeriode(a.date)).sort((a,b)=>(a.date||"").localeCompare(b.date||""));
   const srcAsm = (s) => `${s.type==="cuve"?nomCuve(s.id):s.id}: ${s.volume||0} L`;
   d04.file("2_Assemblages.pdf", registre("Traçabilité - assemblages", `${asms.length} assemblage(s)`,
@@ -884,6 +899,7 @@ export default function App() {
   const [filterStockFormat, setFilterStockFormat] = useState("");
   const [filterStock15,    setFilterStock15]    = useState("");
   const [filterStockBio,   setFilterStockBio]   = useState(""); // "" | "bio" | "nonbio"
+  const [mvtGroupesOuverts, setMvtGroupesOuverts] = useState([]); // groupes de mouvements dépliés dans la liste
   const [groupByStock,     setGroupByStock]     = useState(["cuvee"]);
   const [filterTirageAnnee, setFilterTirageAnnee] = useState("");
   const [showTotauxDetail, setShowTotauxDetail] = useState(false);
@@ -2574,6 +2590,45 @@ export default function App() {
     deleteMouvementFb(mvt.id);
   };
 
+  // Anciens mouvements enregistrés avec plusieurs fûts d'un coup (avant le 08/12/2026)
+  const estMvtGroupeAncien = (m) => !m.groupeId && !["assemblage","soutirage","ecoulage"].includes(m.type) && (m.futSource||[]).length>1;
+  // Les découper en un mouvement par fût (même date, opérateur, produit, dosage, lot, notes), reliés par un groupe
+  const separerAnciensMvtsGroupes = () => {
+    const anciens = mouvements.filter(estMvtGroupeAncien);
+    if(!anciens.length) return;
+    const nbFuts = anciens.reduce((x,m)=>x+m.futSource.length,0);
+    if(!window.confirm(`Découper ${anciens.length} ancien(s) mouvement(s) groupé(s) en ${nbFuts} mouvements, un par fût ?\n\nLes volumes des fûts ne sont pas modifiés.`)) return;
+    const nouveaux = []; const base = Date.now();
+    anciens.forEach((m,gi)=>{
+      const groupeId = `grp_${base}_${gi}`;
+      m.futSource.forEach((futId,i)=>{
+        nouveaux.push({
+          ...m,
+          id:`${base}_${gi}_${i}`,
+          futSource:[futId],
+          // l'ancien volume était global : on le garde à part pour ne pas l'attribuer à chaque fût
+          volume: m.type==="vidange" ? "" : (m.volume&&m.futSource.length>1 ? "" : m.volume||""),
+          ...(m.volume ? {volumeGroupeOrigine:String(m.volume)} : {}),
+          groupeId, nbFutsGroupe:m.futSource.length, decoupeDe:m.id,
+        });
+      });
+    });
+    const idsAnciens = new Set(anciens.map(m=>m.id));
+    setMouvements(prev=>[...nouveaux, ...prev.filter(m=>!idsAnciens.has(m.id))]);
+    nouveaux.forEach(m=>saveMouvement(m));
+    anciens.forEach(m=>deleteMouvementFb(m.id));
+    alert(`${anciens.length} mouvement(s) découpé(s) en ${nouveaux.length} mouvements.`);
+  };
+
+  // Supprimer tous les mouvements d'un même groupe (ajout de produit / bâtonnage sur plusieurs fûts)
+  const supprimerGroupeMvt = (groupeId) => {
+    const liste = mouvements.filter(m=>m.groupeId===groupeId);
+    if(!liste.length) return;
+    if(!window.confirm(`Supprimer ce mouvement sur les ${liste.length} fûts ?`)) return;
+    setMouvements(prev=>prev.filter(m=>m.groupeId!==groupeId));
+    liste.forEach(m=>deleteMouvementFb(m.id));
+  };
+
   // Notes de degustation
   const openEditNote = (note) => {
     setEditingNote(note);
@@ -2921,6 +2976,29 @@ export default function App() {
       });
       setMouvements(prev=>[...mvtsDistillerie,...prev]);
       mvtsDistillerie.forEach(m=>saveMouvement(m));
+    } else if(!["assemblage","soutirage","ecoulage"].includes(mvtForm.type) && (mvtForm.futSource||[]).length>1) {
+      // Ajout de produit, bâtonnage, vidange… sur plusieurs fûts : un mouvement par fût (historique propre à chaque fût),
+      // reliés par un identifiant de groupe pour pouvoir les afficher / supprimer ensemble.
+      const groupeId = `grp_${Date.now()}`;
+      const nb = mvtForm.futSource.length;
+      const mvts = mvtForm.futSource.map((futId,i)=>{
+        // Volume du fût au moment du mouvement (avant mise à jour)
+        const volumeFut = futId.startsWith("cuve_")
+          ? Math.round((parseFloat(cuvesCuverie.find(c=>c.id===futId.replace("cuve_",""))?.contenuActuelHL)||0)*100)
+          : (tonneaux.find(t=>t.id===futId)?.contenuActuel||0);
+        return {
+          id:(Date.now()+i).toString(),
+          ...mvtForm,
+          futSource:[futId],
+          ...(mvtForm.type==="vidange"?{volume:String(volumeFut)}:{}),
+          volumeFut:String(volumeFut),
+          quantiteProduit: mvtForm.type==="ajout_produit" ? quantiteProduitPourVolume(mvtForm.dosage, volumeFut) : "",
+          groupeId, nbFutsGroupe:nb,
+          timestamp:new Date().toISOString()
+        };
+      });
+      setMouvements(prev=>[...mvts,...prev]);
+      mvts.forEach(m=>saveMouvement(m));
     } else {
       const newMvt = {id:Date.now().toString(),...mvtForm,timestamp:new Date().toISOString()};
       setMouvements(prev=>[newMvt,...prev]);
@@ -3321,6 +3399,7 @@ export default function App() {
           {m.type!=="entonnage"&&(
             m.volume&&<div style={{color:"#6a5838",marginTop:"2px"}}>Vol : <strong style={{color:"#1a1205"}}>{m.volume}L</strong></div>
           )}
+          {m.volumeFut&&m.type!=="vidange"&&<div style={{color:"#6a5838",marginTop:"2px"}}>Vin dans le fût : <strong style={{color:"#1a1205"}}>{m.volumeFut} L</strong>{m.quantiteProduit&&<> · produit : <strong style={{color:"#2d6a00"}}>{m.quantiteProduit}</strong></>}</div>}
           {m.produit&&<div style={{color:"#6a5838",marginTop:"2px"}}>{m.produit}{m.dosage&&` - ${m.dosage}`}{m.numeroLot&&<span style={{marginLeft:"6px",fontSize:"10px",background:"#F0EDE8",border:"1px solid #d4c4a0",borderRadius:"3px",padding:"1px 5px",color:"#2C3E50",fontFamily:"monospace"}}>Lot: {m.numeroLot}</span>}</div>}
         </div>
         <div style={{color:"#6a5838",fontStyle:"italic",fontSize:"11px"}}>{m.notes}</div>
@@ -5769,7 +5848,7 @@ export default function App() {
                               </div>
                             ):(
                               <div key={i} style={{display:"flex",gap:"8px",padding:"5px 0",borderBottom:"0.5px solid #ede5d4",fontSize:"12px"}}>
-                                <div style={{width:"80px",color:"#9a8870",flexShrink:0}}>{m.date}</div>
+                                <div style={{width:"80px",color:"#9a8870",flexShrink:0}}>{fmt(m.date)}{String(m.date||"").length>10&&<div style={{fontSize:"10px"}}>{String(m.date).slice(11,16)}</div>}</div>
                                 <div style={{flex:1}}>
                                   <span style={{background:"#e8f0e8",color:"#2d6a00",borderRadius:"3px",padding:"1px 6px",fontSize:"10px",marginRight:"6px"}}>{typeLabel(m.type)}</span>
                                   {/* Cuvee */}
@@ -5783,7 +5862,14 @@ export default function App() {
                                     const cuveeMatch = m.notes&&m.notes.match(/Marc \d+ - (.+)$/);
                                     const cuveeNom = m.cuveeCreee||cuveeMatch?.[1]||null;
                                     return (<>
-                                      {srcIds.map(id=>{ const t=getTonneau(id); return t?<span key={id} style={{color:"#8B7355",cursor:"pointer",textDecoration:"underline",marginRight:"4px"}} onClick={()=>{setSelectedFut(id);setFicheTab("historique");}}>{id}</span>:null; })}
+                                      {/* Mouvement sur plusieurs fûts : on n'affiche que ce fût + le nombre de fûts concernés */}
+                                      {srcIds.length>1
+                                        ? <span style={{background:"#F0EDE8",border:"0.5px solid #d4c4a0",borderRadius:"3px",padding:"0 6px",fontSize:"10px",color:"#6a5838",marginRight:"4px"}} title={srcIds.join(", ")}>opération sur {srcIds.length} fûts</span>
+                                        : srcIds.filter(id=>id!==selectedT.id).map(id=>{ const t=getTonneau(id); return t?<span key={id} style={{color:"#8B7355",cursor:"pointer",textDecoration:"underline",marginRight:"4px"}} onClick={()=>{setSelectedFut(id);setFicheTab("historique");}}>{id}</span>:null; })}
+                                      {m.groupeId&&m.nbFutsGroupe>1&&<span style={{background:"#F0EDE8",border:"0.5px solid #d4c4a0",borderRadius:"3px",padding:"0 6px",fontSize:"10px",color:"#6a5838",marginRight:"4px"}}>opération sur {m.nbFutsGroupe} fûts</span>}
+                                      {m.produit&&<span style={{color:"#2C3E50",fontWeight:500,marginRight:"4px"}}>{m.produit}{m.dosage?` · ${m.dosage}`:""}{m.numeroLot?` · lot ${m.numeroLot}`:""}</span>}
+                                      {m.volumeFut&&m.type!=="vidange"&&<span style={{color:"#6a5838",marginRight:"4px"}}>sur {m.volumeFut} L</span>}
+                                      {m.quantiteProduit&&<span style={{background:"#d4edc0",color:"#2d6a00",borderRadius:"3px",padding:"0 6px",fontSize:"11px",fontWeight:600,marginRight:"4px"}}>= {m.quantiteProduit}</span>}
                                       {destId&&!srcIds.includes(destId)&&getTonneau(destId)&&<span style={{color:"#185FA5",cursor:"pointer",textDecoration:"underline",marginRight:"4px"}} onClick={()=>{setSelectedFut(destId);setFicheTab("historique");}}>→ {destId}</span>}
                                       {marcNum&&<span style={{background:"#2C3E50",color:"#fff",borderRadius:"4px",padding:"1px 7px",fontSize:"10px",fontWeight:600,cursor:"pointer",marginRight:"4px"}} onClick={()=>setView("vendanges")}>Marc {marcNum}</span>}
                                       {(m.denominationFut||cuveeNom||vendangeSrc?.cuveeCreee)&&<span style={{color:"#2C3E50",fontWeight:600,marginRight:"4px",fontSize:"12px"}}>{m.denominationFut||cuveeNom||vendangeSrc?.cuveeCreee}</span>}
@@ -7380,6 +7466,12 @@ export default function App() {
             {/* Filtres */}
             <div style={{display:"flex",gap:"10px",marginBottom:"18px",alignItems:"center",flexWrap:"wrap"}}>
               <button style={s.btn} onClick={()=>setShowMvtForm(true)}>+ Ajouter un mouvement</button>
+              {mouvements.some(estMvtGroupeAncien)&&(
+                <button style={{...s.ghostSm,borderColor:"#c47800",color:"#7a5200",background:"#fbe8c8"}} title="Anciens mouvements enregistrés avec tous les fûts ensemble"
+                  onClick={separerAnciensMvtsGroupes}>
+                  Découper {mouvements.filter(estMvtGroupeAncien).length} ancien(s) mouvement(s) groupé(s) par fût
+                </button>
+              )}
               <input style={{...s.inp,maxWidth:"180px"}} placeholder="N° fût..." value={filterFut} onChange={e=>setFilterFut(e.target.value)}/>
               <select style={{...s.sel,maxWidth:"160px"}} value={filterMvtType} onChange={e=>setFilterMvtType(e.target.value)}>
                 <option value="">Tous les types</option>
@@ -7399,7 +7491,45 @@ export default function App() {
             </div>
             <div style={s.card}>
               {filteredMouvements.length===0&&<div style={{color:"#8a7248",fontSize:"13px"}}>Aucun mouvement pour cette campagne.</div>}
-              {filteredMouvements.map(m=><MvtRow key={m.id} m={m}/>)}
+              {(()=>{
+                // Les mouvements d'un même groupe (même opération sur plusieurs fûts) sont affichés sur une seule ligne dépliable
+                const vus = new Set(); const items = [];
+                filteredMouvements.forEach(m=>{
+                  if(!m.groupeId){ items.push({m}); return; }
+                  if(vus.has(m.groupeId)) return; vus.add(m.groupeId);
+                  items.push({groupe:filteredMouvements.filter(x=>x.groupeId===m.groupeId)});
+                });
+                return items.map(it=>{
+                  if(it.m) return <MvtRow key={it.m.id} m={it.m}/>;
+                  const g = it.groupe, m0 = g[0], ouvert = mvtGroupesOuverts.includes(m0.groupeId);
+                  const volTot = g.reduce((x,m)=>x+(parseFloat(m.volumeFut)||0),0);
+                  const clos = isMvtCampagneClosed(m0.date?.slice(0,4));
+                  return (
+                    <div key={m0.groupeId} style={{borderBottom:"1px solid #d0c4a0"}}>
+                      <div style={{padding:"10px 4px",display:"grid",gridTemplateColumns:"120px 1fr 1fr 70px 70px",gap:"10px",fontSize:"12px",alignItems:"start"}}>
+                        <div>
+                          <div style={{...s.tag(typeColor(m0.type)),marginBottom:"4px"}}>{typeLabel(m0.type)}</div>
+                          <div style={{color:"#8a7248",fontSize:"10px",marginTop:"3px"}}>{fmtDate(m0.timestamp)}</div>
+                        </div>
+                        <div>
+                          <div><span style={{color:"#8a7248",marginRight:"4px"}}>Sur :</span><strong style={{color:"#2C3E50"}}>{g.length} fûts</strong>{volTot>0&&<span style={{color:"#6a5838"}}> · {Math.round(volTot).toLocaleString("fr-FR")} L de vin</span>}</div>
+                          {m0.produit&&<div style={{color:"#6a5838",marginTop:"2px"}}>{m0.produit}{m0.dosage&&` - ${m0.dosage}`}{m0.numeroLot&&<span style={{marginLeft:"6px",fontSize:"10px",background:"#F0EDE8",border:"1px solid #d4c4a0",borderRadius:"3px",padding:"0 5px",fontFamily:"monospace"}}>Lot {m0.numeroLot}</span>}</div>}
+                          {m0.type==="ajout_produit"&&m0.dosage&&volTot>0&&quantiteProduitPourVolume(m0.dosage,volTot)&&<div style={{color:"#2d6a00",marginTop:"2px"}}>Quantité totale de produit : <strong>{quantiteProduitPourVolume(m0.dosage,volTot)}</strong></div>}
+                          <button type="button" style={{...s.ghostSm,fontSize:"10px",marginTop:"5px"}} onClick={()=>setMvtGroupesOuverts(v=>ouvert?v.filter(x=>x!==m0.groupeId):[...v,m0.groupeId])}>{ouvert?"▲ Masquer le détail par fût":"▼ Voir le détail par fût"}</button>
+                        </div>
+                        <div style={{color:"#6a5838",fontStyle:"italic",fontSize:"11px"}}>{m0.notes}</div>
+                        <div style={{color:"#8a7248",fontSize:"11px"}}>{m0.operateur}</div>
+                        <div style={{textAlign:"right"}}>
+                          {!clos ? <button title="Supprimer sur tous les fûts" onClick={()=>supprimerGroupeMvt(m0.groupeId)}
+                            style={{background:"#fce8e8",color:"#cc2222",border:"1px solid #f0b4b4",borderRadius:"4px",padding:"4px 7px",fontSize:"10px",cursor:"pointer",fontFamily:"monospace",fontWeight:600,whiteSpace:"nowrap"}}>Supprimer tout</button>
+                            : <span style={{fontSize:"9px",color:"#9a8870",fontStyle:"italic"}}>Clôturé</span>}
+                        </div>
+                      </div>
+                      {ouvert&&<div style={{background:"#faf7f0",borderLeft:"3px solid #d4c4a0",marginLeft:"8px",paddingLeft:"8px"}}>{g.map(m=><MvtRow key={m.id} m={m}/>)}</div>}
+                    </div>
+                  );
+                });
+              })()}
             </div>
             {renderFacturesOeno("mouvements", filterMvtAnnee, isMvtCampagneClosed(filterMvtAnnee))}
           </div>
