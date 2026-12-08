@@ -1147,6 +1147,8 @@ export default function App() {
   const [palmTri,         setPalmTri]         = useState("moy");      // moy | boise | longueur
   const [palmOrdre,       setPalmOrdre]       = useState("desc");
   const [palmMinCamp,     setPalmMinCamp]     = useState(1);
+  const [palmCamps,       setPalmCamps]       = useState([]);   // campagnes retenues pour le palmarès ([] = toutes)
+  const [palmTonnelier,   setPalmTonnelier]   = useState("");   // "" = tous les tonneliers
   const [palmPleins,      setPalmPleins]      = useState(false); // fûts dont la liste "Anciens vins" est dépliée // groupes de mouvements dépliés dans la liste
   const [groupByStock,     setGroupByStock]     = useState(["cuvee"]);
   const [filterTirageAnnee, setFilterTirageAnnee] = useState("");
@@ -6928,15 +6930,27 @@ export default function App() {
 
               {/* Palmarès des fûts (toutes campagnes) */}
               {showPalmares&&(()=>{
-                const lignes = tonneaux.map(t=>({t, nm:noteMoyenneFut(t.id)}))
+                const cleCampPalm = (c) => String(c.mill || c.vendangeDeduite || "?");
+                const campsDispo = [...new Set(tonneaux.flatMap(t=>campagnesDuFut(t.id).filter(c=>c.ng!=null).map(cleCampPalm)))].sort().reverse();
+                const campsSel = palmCamps.filter(c=>campsDispo.includes(c));
+                const retenue = (c) => c.ng!=null && (!campsSel.length || campsSel.includes(cleCampPalm(c)));
+                const moyA = (v) => v.length ? v.reduce((a,b)=>a+b,0)/v.length : null;
+                // Moyennes du fût sur les campagnes retenues (chaque vin compte pour 1)
+                const notePalm = (t) => { const cs = campagnesDuFut(t.id).filter(retenue); if(!cs.length) return null;
+                  return {moy:moyA(cs.map(c=>c.ng)), boise:moyA(cs.map(c=>c.nb).filter(x=>x!=null)), longueur:moyA(cs.map(c=>c.nl).filter(x=>x!=null)), nbCampagnes:cs.length, camps:cs}; };
+                const nomTonnPalm = (t) => t.tonnelier ? normTonnelier(t.tonnelier).replace(/^./,c=>c.toUpperCase()).replace(/ (\w)/g,(m,c)=>" "+c.toUpperCase()) : "(non renseigné)";
+                const lignesBase = tonneaux.map(t=>({t, nm:notePalm(t)}))
                   .filter(x=>x.nm && x.nm.nbCampagnes>=palmMinCamp && (!palmPleins || !futEstVide(x.t)));
+                const tonnDispo = [...new Set(lignesBase.map(x=>nomTonnPalm(x.t)))].sort((a,b)=>a.localeCompare(b,"fr"));
+                const lignes = lignesBase.filter(x=>!palmTonnelier || nomTonnPalm(x.t)===palmTonnelier);
+                const togglePalmCamp = (c) => setPalmCamps(prev=>{ const p=prev.filter(x=>campsDispo.includes(x)); return p.includes(c)?p.filter(x=>x!==c):[...p,c]; });
                 const val = (x) => palmTri==="boise" ? x.nm.boise : palmTri==="longueur" ? x.nm.longueur : x.nm.moy;
                 const tri = [...lignes].filter(x=>val(x)!=null).sort((a,b)=> palmOrdre==="desc" ? val(b)-val(a) : val(a)-val(b));
                 const f2 = (v)=>v!=null?v.toFixed(2):"-";
                 const lblTri = {moy:"Note G", boise:"Boisé", longueur:"Longueur"}[palmTri];
                 // Par tonnelier : moyenne des moyennes de ses fûts
                 const parTonn = {};
-                lignes.forEach(x=>{ const k=x.t.tonnelier?normTonnelier(x.t.tonnelier).replace(/^./,c=>c.toUpperCase()).replace(/ (\w)/g,(m,c)=>" "+c.toUpperCase()):"(non renseigné)"; (parTonn[k] ||= []).push(x); });
+                lignesBase.forEach(x=>{ (parTonn[nomTonnPalm(x.t)] ||= []).push(x); });
                 const moyL = (arr,f)=>{ const v=arr.map(f).filter(x=>x!=null); return v.length?v.reduce((a,b)=>a+b,0)/v.length:null; };
                 const tonn = Object.entries(parTonn).map(([k,arr])=>({k, n:arr.length, g:moyL(arr,x=>x.nm.moy), b:moyL(arr,x=>x.nm.boise), l:moyL(arr,x=>x.nm.longueur)}))
                   .filter(x=>(palmTri==="boise"?x.b:palmTri==="longueur"?x.l:x.g)!=null)
@@ -6948,7 +6962,7 @@ export default function App() {
                   <div style={{...s.card,marginBottom:"14px",borderLeft:"3px solid #b8860b"}}>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:"8px",marginBottom:"8px"}}>
                       <div>
-                        <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50"}}>🏆 Palmarès des fûts — toutes campagnes</div>
+                        <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50"}}>🏆 Palmarès des fûts — {campsSel.length ? (campsSel.length===1?`campagne ${campsSel[0]}`:`campagnes ${[...campsSel].sort().join(", ")}`) : "toutes campagnes"}{palmTonnelier?` · ${palmTonnelier}`:""}</div>
                         <div style={{fontSize:"11px",color:"#9a8870"}}>Moyenne des moyennes de chaque campagne (chaque vin compte pour 1). Mis à jour à chaque dégustation.</div>
                       </div>
                       <button type="button" style={s.ghostSm} onClick={()=>telechargerCSV("palmares_futs.csv",[["rang","fut","tonnelier","annee_fut","grain","chauffe","note_g","boise","longueur","nb_campagnes","statut"],
@@ -6966,6 +6980,11 @@ export default function App() {
                           <option value="desc">Du plus haut au plus bas</option>
                           <option value="asc">Du plus bas au plus haut</option>
                         </select></div>
+                      <div><div style={s.lbl}>Tonnelier</div>
+                        <select style={s.sel} value={palmTonnelier} onChange={e=>setPalmTonnelier(e.target.value)}>
+                          <option value="">Tous les tonneliers</option>
+                          {tonnDispo.map(tn=><option key={tn} value={tn}>{tn}</option>)}
+                        </select></div>
                       <div><div style={s.lbl}>Campagnes notées (minimum)</div>
                         <select style={s.sel} value={palmMinCamp} onChange={e=>setPalmMinCamp(parseInt(e.target.value))}>
                           {[1,2,3].map(n=><option key={n} value={n}>{n} ou plus</option>)}
@@ -6974,6 +6993,16 @@ export default function App() {
                         <input type="checkbox" checked={palmPleins} onChange={e=>setPalmPleins(e.target.checked)}/> fûts pleins seulement
                       </label>
                       <span style={{marginLeft:"auto",fontSize:"11px",color:"#9a8870",paddingBottom:"8px"}}>{tri.length} fût(s) classé(s)</span>
+                    </div>
+
+                    {/* Choix des campagnes */}
+                    <div style={{display:"flex",gap:"6px",alignItems:"center",flexWrap:"wrap",margin:"-4px 0 12px"}}>
+                      <span style={{...s.lbl,marginBottom:0,marginRight:"4px"}}>Campagnes</span>
+                      <button type="button" onClick={()=>setPalmCamps([])} style={{padding:"4px 11px",borderRadius:"14px",cursor:"pointer",fontSize:"12px",border:`1px solid ${!campsSel.length?"#b8860b":"#d4c4a0"}`,background:!campsSel.length?"#f5e8cc":"transparent",color:!campsSel.length?"#7a5200":"#7a6840",fontWeight:!campsSel.length?600:400}}>Toutes</button>
+                      {campsDispo.map(c=>{ const on=campsSel.includes(c); return (
+                        <button key={c} type="button" onClick={()=>togglePalmCamp(c)} style={{padding:"4px 11px",borderRadius:"14px",cursor:"pointer",fontSize:"12px",border:`1px solid ${on?"#b8860b":"#d4c4a0"}`,background:on?"#f5e8cc":"transparent",color:on?"#7a5200":"#7a6840",fontWeight:on?600:400}}>{on?"✓ ":""}{c==="?"?"Inconnue":c}</button>
+                      ); })}
+                      <span style={{fontSize:"10px",color:"#9a8870"}}>{campsSel.length?"cliquez pour ajouter ou retirer une campagne":"cliquez sur une ou plusieurs campagnes pour les comparer"}</span>
                     </div>
 
                     {/* Podium */}
@@ -6986,7 +7015,7 @@ export default function App() {
                             <span style={{fontSize:"22px",fontWeight:700,fontFamily:"monospace",color:palmTri==="moy"?couleurNote(val(x)):"#2C3E50"}}>{f2(val(x))}</span>
                           </div>
                           <div style={{fontWeight:700,color:"#8B7355",fontFamily:"monospace",fontSize:"14px"}}>{x.t.id}</div>
-                          <div style={{fontSize:"11px",color:"#6a5838"}}>{[x.t.tonnelier, x.t.anneeFut, x.t.grain, x.t.chauffe].filter(Boolean).join(" · ")||"critères non renseignés"}</div>
+                          <div style={{fontSize:"11px",color:"#6a5838"}}>{[x.t.tonnelier?nomTonnPalm(x.t):"", x.t.anneeFut, x.t.grain, x.t.chauffe].filter(Boolean).join(" · ")||"critères non renseignés"}</div>
                           <div style={{fontSize:"10px",color:"#9a8870",marginTop:"3px"}}>G {f2(x.nm.moy)} · B {f2(x.nm.boise)} · L {f2(x.nm.longueur)} · {x.nm.nbCampagnes} campagne(s)</div>
                         </div>
                       ))}
@@ -7004,7 +7033,7 @@ export default function App() {
                             <tr key={x.t.id} style={{borderTop:"0.5px solid #eee4d0",cursor:"pointer",opacity:futEstVide(x.t)?0.75:1}} onClick={()=>{setSelectedFut(x.t.id);setView("fiche");setFicheTab("degustations");}}>
                               <td style={{padding:"7px 9px",textAlign:"center"}}>{medaille(i)}</td>
                               <td style={{padding:"7px 9px",color:"#8B7355",fontWeight:700,fontFamily:"monospace"}}>{x.t.id}{futEstVide(x.t)&&<span style={{fontSize:"9px",color:"#9a4a4a",marginLeft:"4px"}}>vide</span>}</td>
-                              <td style={{padding:"7px 9px"}}>{x.t.tonnelier||"-"}</td>
+                              <td style={{padding:"7px 9px"}}>{x.t.tonnelier?nomTonnPalm(x.t):"-"}</td>
                               <td style={{padding:"7px 9px",color:"#6a5838"}}>{x.t.anneeFut||"-"}</td>
                               <td style={{padding:"7px 9px",color:"#6a5838"}}>{x.t.grain||"-"}</td>
                               <td style={{padding:"7px 9px",color:"#6a5838"}}>{x.t.chauffe||"-"}</td>
@@ -7012,7 +7041,7 @@ export default function App() {
                               {cellNote(x.nm.boise, palmTri==="boise")}
                               {cellNote(x.nm.longueur, palmTri==="longueur")}
                               <td style={{padding:"7px 9px",color:"#7a6840",whiteSpace:"nowrap"}}>
-                                {campagnesDuFut(x.t.id).filter(c=>c.ng!=null).map(c=><span key={c.cle} title={c.nom} style={{fontSize:"10px",border:"0.5px solid #d4c4a0",borderRadius:"3px",padding:"0 4px",marginRight:"3px",fontFamily:"monospace"}}>{c.mill||c.vendangeDeduite||"?"} {c.ng.toFixed(1)}</span>)}
+                                {x.nm.camps.map(c=><span key={c.cle} title={c.nom} style={{fontSize:"10px",border:"0.5px solid #d4c4a0",borderRadius:"3px",padding:"0 4px",marginRight:"3px",fontFamily:"monospace"}}>{c.mill||c.vendangeDeduite||"?"} {c.ng.toFixed(1)}</span>)}
                               </td>
                             </tr>
                           ))}
@@ -7028,7 +7057,7 @@ export default function App() {
                         <thead><tr style={{background:"#F0EDE8"}}>{["Rang","Tonnelier","Fûts","Note G","Boisé","Longueur"].map(th)}</tr></thead>
                         <tbody>
                           {tonn.map((x,i)=>(
-                            <tr key={x.k} style={{borderTop:"0.5px solid #eee4d0"}}>
+                            <tr key={x.k} onClick={()=>setPalmTonnelier(v=>v===x.k?"":x.k)} title="Afficher seulement les fûts de ce tonnelier" style={{borderTop:"0.5px solid #eee4d0",cursor:"pointer",background:palmTonnelier===x.k?"#fbf3df":"transparent"}}>
                               <td style={{padding:"6px 9px",textAlign:"center"}}>{medaille(i)}</td>
                               <td style={{padding:"6px 9px",fontWeight:600,color:"#2C3E50"}}>{x.k}</td>
                               <td style={{padding:"6px 9px",color:"#7a6840"}}>{x.n}</td>
@@ -7252,51 +7281,6 @@ export default function App() {
             </div>
 
             {/* Colonne droite - gestion des dégustateurs */}
-            {/* Palmarès */}
-            <div style={{...s.card,marginBottom:"16px"}}>
-              <div style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#2C3E50",marginBottom:"12px"}}>🏆 Palmarès tonneliers</div>
-              {(()=>{
-                const tonneliers = [...new Set(tonneaux.map(t=>t.tonnelier).filter(Boolean))];
-                const ranked = tonneliers.map(tn=>{
-                  const futs = tonneaux.filter(t=>t.tonnelier===tn&&notesForFut(t.id).length>0);
-                  const allNotes = futs.flatMap(t=>notesForFut(t.id).map(d=>d.noteG).filter(Boolean));
-                  const avg = allNotes.length ? allNotes.reduce((a,b)=>a+b,0)/allNotes.length : 0;
-                  return {tn, avg, nb:allNotes.length, nbFuts:futs.length};
-                }).filter(r=>r.avg>0).sort((a,b)=>b.avg-a.avg).slice(0,5);
-                if(!ranked.length) return <div style={{fontSize:"11px",color:"#9a8870",fontStyle:"italic"}}>Pas encore de données.</div>;
-                return ranked.map((r,i)=>(
-                  <div key={r.tn} style={{display:"flex",alignItems:"center",gap:"8px",padding:"6px 0",borderBottom:"0.5px solid #ede5d4"}}>
-                    <span style={{fontSize:"15px",width:"24px",textAlign:"center"}}>{["🥇","🥈","🥉","4️⃣","5️⃣"][i]}</span>
-                    <div style={{flex:1}}>
-                      <div style={{fontSize:"12px",fontWeight:600,color:"#1a1205"}}>{r.tn}</div>
-                      <div style={{fontSize:"10px",color:"#9a8870"}}>{r.nbFuts} fût{r.nbFuts>1?"s":""} · {r.nb} note{r.nb>1?"s":""}</div>
-                    </div>
-                    <span style={{fontSize:"15px",fontWeight:700,color:r.avg>=4?"#1a7a40":r.avg>=3?"#8B7355":"#888"}}>{r.avg.toFixed(1)}</span>
-                  </div>
-                ));
-              })()}
-              <div style={{fontFamily:"Georgia,serif",fontSize:"13px",color:"#2C3E50",margin:"14px 0 10px"}}>🏆 Palmarès grain</div>
-              {(()=>{
-                const grains = [...new Set(tonneaux.map(t=>t.grain).filter(Boolean))];
-                const ranked = grains.map(g=>{
-                  const futs = tonneaux.filter(t=>t.grain===g&&notesForFut(t.id).length>0);
-                  const allNotes = futs.flatMap(t=>notesForFut(t.id).map(d=>d.noteG).filter(Boolean));
-                  const avg = allNotes.length ? allNotes.reduce((a,b)=>a+b,0)/allNotes.length : 0;
-                  return {g, avg, nb:allNotes.length, nbFuts:futs.length};
-                }).filter(r=>r.avg>0).sort((a,b)=>b.avg-a.avg).slice(0,5);
-                if(!ranked.length) return <div style={{fontSize:"11px",color:"#9a8870",fontStyle:"italic"}}>Pas encore de données.</div>;
-                return ranked.map((r,i)=>(
-                  <div key={r.g} style={{display:"flex",alignItems:"center",gap:"8px",padding:"6px 0",borderBottom:"0.5px solid #ede5d4"}}>
-                    <span style={{fontSize:"15px",width:"24px",textAlign:"center"}}>{["🥇","🥈","🥉","4️⃣","5️⃣"][i]}</span>
-                    <div style={{flex:1}}>
-                      <div style={{fontSize:"12px",fontWeight:600,color:"#1a1205"}}>{r.g}</div>
-                      <div style={{fontSize:"10px",color:"#9a8870"}}>{r.nbFuts} fût{r.nbFuts>1?"s":""} · {r.nb} note{r.nb>1?"s":""}</div>
-                    </div>
-                    <span style={{fontSize:"15px",fontWeight:700,color:r.avg>=4?"#1a7a40":r.avg>=3?"#8B7355":"#888"}}>{r.avg.toFixed(1)}</span>
-                  </div>
-                ));
-              })()}
-            </div>
             <div style={s.card}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"14px"}}>
                 <span style={{...s.lbl,marginBottom:0}}>Dégustateurs</span>
