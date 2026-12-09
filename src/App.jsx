@@ -74,6 +74,47 @@ const fmt = (d) => {
 };
 
 // -- Persistance de la navigation dans l'URL (pour rester sur la meme page apres un rafraichissement) --
+// ===== Lecture d'une facture : entrées en stock =====
+// Lignes de texte d'un PDF (texte positionné de pdf.js regroupé par ligne)
+const lignesTextePdf = (pages) => pages.flatMap(items=>{
+  const lignes = [];
+  [...items].filter(i=>i.str && i.str.trim()).sort((a,b)=>b.y-a.y || a.x-b.x).forEach(i=>{
+    const l = lignes.find(l=>Math.abs(l.y-i.y)<=2.5);
+    if(l) l.items.push(i); else lignes.push({y:i.y, items:[i]});
+  });
+  return lignes.map(l=>l.items.sort((a,b)=>a.x-b.x).map(i=>i.str.trim()).join("  ").replace(/\s{3,}/g,"  ").trim()).filter(Boolean);
+});
+const normTxtFacture = (x) => String(x||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/\s+/g," ").trim();
+const uniteNormFacture = (u) => { const x=String(u||"").toLowerCase(); return /^(l|lt|litre|litres)$/.test(x)?"l":/^(kg|kgs)$/.test(x)?"kg":/^(g|gr)$/.test(x)?"g":/^ml$/.test(x)?"ml":x; };
+// Repère sur chaque ligne un produit du stock et devine la quantité (nombre d'unités × conditionnement)
+const analyserFactureStock = (lignes, produits, conv) => {
+  const res = [];
+  lignes.forEach(txt=>{
+    const t = normTxtFacture(txt);
+    // Nom complet du produit, sinon son premier mot (5 lettres au moins) : « Héliocuivre (cuivre 400) » → « heliocuivre »
+    const motCle = (p) => { const n=normTxtFacture(p.nom); if(n.length>=3 && t.includes(n)) return n; const m=(n.match(/[a-z0-9-]{5,}/)||[])[0]; return m && t.includes(m) ? m : null; };
+    const cand = produits.map(p=>({p, k:motCle(p)})).filter(x=>x.k).sort((a,b)=>b.k.length-a.k.length)[0];
+    if(!cand) return;
+    const p = cand.p, nomN = cand.k;
+    const apres = t.slice(t.indexOf(nomN)+nomN.length);
+    // Conditionnement : « 5 L », « 25 kg », « 10 litres »
+    const mc = t.match(/(\d+(?:[.,]\d+)?)\s*(kgs?|kg|gr?|l|lt|litres?|ml)\b/);
+    const cont = mc ? parseFloat(mc[1].replace(",",".")) : null, uniteC = mc ? uniteNormFacture(mc[2]) : null;
+    // Quantité : premier nombre « seul » après le nom (ni conditionnement, ni prix, ni pourcentage)
+    const sansCont = mc ? apres.replace(mc[0], " ") : apres;
+    const cands = [...sansCont.matchAll(/(?:^|[\s(x×])(\d+(?:[.,]\d+)?)(?=$|[\s)])/g)].map(m=>m[1])
+      .filter(n=>!/[.,]\d{2}$/.test(n) || /[.,]00$/.test(n));
+    const qte = cands.length ? parseFloat(cands[0].replace(",",".")) : (cont ? 1 : null);
+    let quantite = null, detail = "";
+    if(qte!=null){
+      if(cont){ const f = conv(uniteC, String(p.unite||"").toLowerCase()); quantite = Math.round(qte*cont*f*1000)/1000; detail = `${qte} × ${cont} ${uniteC}`; }
+      else { quantite = qte; detail = `${qte}`; }
+    }
+    res.push({produitId:p.id, nom:p.nom, texte:txt, quantite, detail});
+  });
+  return res;
+};
+
 // ===== Justificatifs : classement de tous les documents (collections pdfDocs + pdfFactures) =====
 const JUSTIF_DOMAINES = {
   vigne:    {lbl:"Vigne",          ic:"🌿", c:"#2d6a00", bg:"#e6f2dc"},
@@ -115,10 +156,10 @@ const MENU_GROUPES = [
   {id:"chai",     lbl:"Chai",            pages:[["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["assemblage","Assemblage"]]},
   {id:"suivi",    lbl:"Suivi des vins",  pages:[["analyses","Analyses"],["degustations","Dégustation"]]},
   {id:"tirage",   lbl:"Tirage & Stock",  pages:[["tirages","Tirage"],["stock","Stock"]]},
-  {id:"justif",   lbl:"Justificatifs",   pages:[["justificatifs","Justificatifs"]]},
+  {id:"justif",   lbl:"Justificatifs",   pages:[["justif_vigne","🌿 Vigne"],["justif_vinif","🍷 Vinification"],["justif_stock","📦 Stock produits"],["justif_officiel","🏛 Officiel"],["justif_labo","🧪 Laboratoire"],["justif_autre","📁 Divers"],["justif_fournisseurs","🏷 Par fournisseur"],["justif_audit","⚠ À vérifier (audit bio)"]]},
 ];
-const groupeDeVue = (v) => MENU_GROUPES.find(g=>g.pages.some(([x])=>x===(v==="fiche"?"tonneaux":v))) || MENU_GROUPES[0];
-const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche","justificatifs"];
+const groupeDeVue = (v) => MENU_GROUPES.find(g=>g.pages.some(([x])=>x===(v==="fiche"?"tonneaux":v==="justificatifs"?"justif_vigne":v))) || MENU_GROUPES[0];
+const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche","justificatifs","justif_vigne","justif_vinif","justif_stock","justif_officiel","justif_labo","justif_autre","justif_fournisseurs","justif_audit"];
 const getInitialView = () => {
   try {
     const v = new URLSearchParams(window.location.search).get("view");
@@ -1267,9 +1308,10 @@ export default function App() {
   const [justVue,          setJustVue]          = useState("liste");   // liste | fournisseurs
   const [justForm,         setJustForm]         = useState(null);
   const [justZip,          setJustZip]          = useState(false);
-  const [justVerifOuvert,  setJustVerifOuvert]  = useState(true);
+  const [justVerifOuvert,  setJustVerifOuvert]  = useState(false);  // encadré « À vérifier » replié par défaut
   const [justVerifCamp,    setJustVerifCamp]    = useState("");
   const [justVerifTout,    setJustVerifTout]    = useState(false);
+  const [stockFact,        setStockFact]        = useState(null);   // facture lue pour ajouter ses quantités au stock
   const [biodynamies,      setBiodynamies]       = useState([]);
   const [showBiodyForm,    setShowBiodyForm]     = useState(false);
   const [editingBiody,     setEditingBiody]      = useState(null);
@@ -1801,10 +1843,53 @@ export default function App() {
       .then(()=>{ if(f._src==="pdfFactures") fbDelete("pdfFactures", f.id); })
       .catch(err=>alert("La modification n'a pas pu être enregistrée : "+(err?.message||err)));
   };
+  // ---- Facture → entrées en stock ----
+  const preparerEntreeStock = async (doc) => {
+    setStockFact({doc, lignes:[], chargement:true});
+    try {
+      const bin = atob(String(doc.base64||"").split(",").pop()); const u = new Uint8Array(bin.length);
+      for(let i=0;i<bin.length;i++) u[i] = bin.charCodeAt(i);
+      const pages = await lirePdfTextePositionne(new Blob([u], {type:"application/pdf"}));
+      const lignes = lignesTextePdf(pages);
+      const trouv = analyserFactureStock(lignes, stockProduits, facteurUnite);
+      setStockFact({doc, chargement:false, nbLignesTexte:lignes.length,
+        lignes: trouv.map((t,i)=>({key:"l"+i, texte:t.texte, produitId:t.produitId, quantite:t.quantite!=null?String(t.quantite):"", detail:t.detail, inclure:t.quantite!=null}))});
+    } catch(err){
+      console.error(err);
+      setStockFact({doc, chargement:false, nbLignesTexte:0, erreur:(err?.message||String(err)), lignes:[]});
+    }
+  };
+  const validerEntreeStock = () => {
+    const st = stockFact; if(!st) return;
+    const qn = (v) => parseFloat(String(v||"").replace(",","."));
+    const sel = st.lignes.filter(l=>l.inclure && l.produitId && qn(l.quantite)>0);
+    if(!sel.length) return alert("Cochez au moins une ligne avec un produit et une quantité.");
+    const auj = new Date().toISOString().slice(0,10);
+    const entrees = sel.map(l=>{ const sp=stockProduits.find(x=>x.id===l.produitId); return {produitId:l.produitId, nom:sp?.nom||"", quantite:Math.round(qn(l.quantite)*1000)/1000, unite:sp?.unite||"", ligne:l.texte||"", date:auj}; });
+    const parProd = {}; entrees.forEach(e=>{ parProd[e.produitId]=(parProd[e.produitId]||0)+e.quantite; });
+    setStockProduits(prev=>prev.map(sp=>{ if(!(sp.id in parProd)) return sp;
+      const maj = {...sp, stockActuel:String(Math.round(((parseFloat(sp.stockActuel)||0)+parProd[sp.id])*100)/100)}; fbSave("stockProduits", sp.id, maj); return maj; }));
+    const col = st.doc._src==="pdfFactures" ? "pdfFactures" : "pdfDocs";
+    const base = (col==="pdfFactures" ? pdfFactures : pdfDocs).find(x=>x.id===st.doc.id);
+    if(base){
+      const maj = {...base, entreesStock:[...(base.entreesStock||[]), ...entrees], produits: base.produits || [...new Set(entrees.map(e=>e.nom))].join(", ")};
+      if(col==="pdfFactures") setPdfFactures(prev=>prev.map(x=>x.id===maj.id?maj:x)); else setPdfDocs(prev=>prev.map(x=>x.id===maj.id?maj:x));
+      fbSave(col, maj.id, maj);
+    }
+    setStockFact(null);
+  };
+  // Suppression d'un justificatif : propose de retirer du stock ce que la facture y avait ajouté
+  const supprimerJustif = (p) => {
+    if(!window.confirm(`Supprimer « ${p.nom} » ?`)) return;
+    if((p.entreesStock||[]).length && window.confirm(`Cette facture avait ajouté au stock : ${p.entreesStock.map(e=>`${e.quantite} ${e.unite} ${e.nom}`).join(", ")}.\nRetirer ces quantités du stock ?`))
+      p.entreesStock.forEach(e=>updateStockProduit(e.produitId, -e.quantite));
+    if(p._src==="pdfFactures"){ setPdfFactures(prev=>prev.filter(x=>x.id!==p.id)); fbDelete("pdfFactures", p.id); }
+    else { setPdfDocs(prev=>prev.filter(x=>x.id!==p.id)); fbDelete("pdfDocs", p.id); }
+  };
   const ouvrirJustificatifs = ({cats=[], campagne=""}={}) => {
     const c0 = JUSTIF_CATS.find(c=>c.cat===cats[0]);
     setJustDom(c0?c0.dom:""); setJustCat(cats.length===1?cats[0]:""); setJustType(""); setJustFourn(""); setJustRecherche("");
-    setJustCamp(campagne?String(campagne):""); setJustVue("liste"); setView("justificatifs"); window.scrollTo(0,0);
+    setJustCamp(campagne?String(campagne):""); setView(c0 ? `justif_${c0.dom}` : "justif_vigne"); window.scrollTo(0,0);
   };
   // Encart des onglets métier : les documents sont gérés dans l'onglet Justificatifs
   const LienJustificatifs = ({cats, campagne, titre}) => {
@@ -6435,24 +6520,18 @@ export default function App() {
         })()}
 
         {/* -- DÉGUSTATIONS (vue globale) -- */}
-        {view==="justificatifs" && (()=>{
+        {(view==="justificatifs" || view.startsWith("justif_")) && (()=>{
+          const sousPage = view==="justificatifs" ? "justif_vigne" : view;
+          const domPage = {justif_vigne:"vigne", justif_vinif:"vinif", justif_stock:"stock", justif_officiel:"officiel", justif_labo:"labo", justif_autre:"autre"}[sousPage] || "";
           const auj = new Date().toISOString().slice(0,10);
           const nrm = (x) => String(x||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/\s+/g," ").trim();
           const q = nrm(justRecherche);
-          // Filtres successifs : domaine / catégorie, puis type, puis campagne / fournisseur / recherche
-          const passeAutres = (p) => (!justCamp || p._camp===justCamp) && (!justFourn || nrm(p.fournisseur)===nrm(justFourn))
+          const passeRecherche = (p) => (!justCamp || p._camp===justCamp)
             && (!q || nrm(`${p.nom} ${p.fournisseur||""} ${p.produits||""} ${p._catLbl} ${JUSTIF_TYPES[p._type]?.lbl||""}`).includes(q));
-          const baseAutres = justifs.filter(passeAutres);
-          const passeDom = (p) => (!justDom || p._dom===justDom) && (!justCat || p._cat===justCat);
-          const baseType = baseAutres.filter(passeDom);
-          const liste = baseType.filter(p=>!justType || p._type===justType)
+          const liste = justifs.filter(p=>(!domPage || p._dom===domPage) && (!justCat || p._cat===justCat) && (sousPage!=="justif_fournisseurs" || !justFourn || nrm(p.fournisseur)===nrm(justFourn)) && passeRecherche(p))
             .sort((a,b)=>(b._date||"").localeCompare(a._date||"") || String(a.nom||"").localeCompare(String(b.nom||"")));
           const campsDispo = [...new Set([String(new Date().getFullYear()), ...justifs.map(p=>p._camp).filter(Boolean)])].sort().reverse();
           const fournDispo = [...new Set([...justifs.map(p=>(p.fournisseur||"").trim()), ...stockProduits.map(sp=>(sp.fournisseur||"").trim())].filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr"));
-          const chip = (actif, onClick, contenu, coul={c:"#7a5200",bg:"#f5e8cc"}, key) => (
-            <button key={key} type="button" onClick={onClick} style={{padding:"5px 12px",borderRadius:"14px",cursor:"pointer",fontSize:"12px",whiteSpace:"nowrap",
-              border:`1px solid ${actif?coul.c:"#d4c4a0"}`,background:actif?coul.bg:"transparent",color:actif?coul.c:"#6a5838",fontWeight:actif?600:400}}>{contenu}</button>
-          );
           const th = (h,k) => <th key={k||h} style={{textAlign:"left",padding:"7px 9px",fontSize:"10px",letterSpacing:"0.05em",textTransform:"uppercase",color:"#8a7248",fontWeight:600,whiteSpace:"nowrap"}}>{h}</th>;
           // ---- À vérifier (audit bio) ----
           const Y = justVerifCamp || String(new Date().getFullYear());
@@ -6472,150 +6551,92 @@ export default function App() {
           });
           const fournStock = [...new Set([...stockProduits.map(sp=>(sp.fournisseur||"").trim()), ...lignesVerif.map(l=>l.fourn)].filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr"));
           const certifsAProbleme = fournStock.map(f=>({f, e:etatFourn(f)})).filter(x=>!["ok","valide"].includes(x.e.k));
-          const nbProdsAProbleme = lignesVerif.filter(l=>!l.ok).length;
-          const nbVerif = certifsAProbleme.length + nbProdsAProbleme;
+          const nbVerif = certifsAProbleme.length + lignesVerif.filter(l=>!l.ok).length;
           const ico = (v) => v ? <span style={{color:"#1a7a40",fontWeight:700}}>✓</span> : <span style={{color:"#b03a2e",fontWeight:700}}>✗</span>;
           const badgeValidite = (p) => { const e = etatCertifJustif(p); if(!e) return null; return <span style={{fontSize:"10px",background:e.bg,color:e.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{e.txt}</span>; };
+          const voirDocsProduit = (nom) => { setJustRecherche(nom); setJustCamp(""); setJustCat(""); setJustFourn(""); setView("justif_fournisseurs"); };
           const ouvrirForm = (p) => setJustForm(p ? {mode:"modif", id:p.id, _src:p._src, nom:p.nom||"", typeDoc:p._type, categorie:p._cat, campagne:p._camp||String(new Date().getFullYear()),
               fournisseur:p.fournisseur||"", produits:p.produits||"", dateFacture:p.dateFacture||"", dateValidite:p.dateValidite||""}
-            : {mode:"ajout", file:null, nom:"", typeDoc:justType||"facture", categorie:justCat||(justDom?JUSTIF_CATS.find(c=>c.dom===justDom)?.cat:"")||"traitements",
-              campagne:justCamp||String(new Date().getFullYear()), fournisseur:justFourn||"", produits:"", dateFacture:"", dateValidite:""});
+            : {mode:"ajout", file:null, nom:"", typeDoc:domPage==="officiel"?"officiel":"facture", categorie:justCat||JUSTIF_CATS.find(c=>c.dom===(domPage||"vigne"))?.cat||"traitements",
+              campagne:justCamp||String(new Date().getFullYear()), fournisseur:"", produits:"", dateFacture:"", dateValidite:""});
+          const D = JUSTIF_DOMAINES[domPage];
+          const titre = domPage ? `${D.ic} ${D.lbl}` : sousPage==="justif_fournisseurs" ? "🏷 Par fournisseur" : "⚠ À vérifier pour l'audit bio";
+          const btnAct = (p) => (<>
+            {p._type==="facture"&&((p.entreesStock||[]).length
+              ? <span title={"Ajouté au stock : "+p.entreesStock.map(e=>`${e.quantite} ${e.unite} ${e.nom} (${fmt(e.date)})`).join(", ")} style={{fontSize:"10px",background:"#e2f2e6",color:"#1a7a40",borderRadius:"8px",padding:"2px 7px",marginRight:"6px",cursor:"pointer"}} onClick={()=>preparerEntreeStock(p)}>✓ en stock</span>
+              : <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",marginRight:"4px",borderColor:"#b8860b",color:"#7a5200"}} onClick={()=>preparerEntreeStock(p)} title="Lire la facture et ajouter les quantités au stock produits">📥 Stock</button>)}
+            <button type="button" style={{...s.btnSm,fontSize:"10px",padding:"4px 8px"}} onClick={()=>p._src==="pdfFactures"?openPdfFacture(p):openPdf(p)}>Ouvrir</button>
+            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",marginLeft:"4px"}} onClick={()=>ouvrirForm(p)}>Modifier</button>
+            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",marginLeft:"4px",color:"#cc2222",borderColor:"#f0b4b4"}} onClick={()=>supprimerJustif(p)}>Sup.</button>
+          </>);
           return (
             <div>
+              {/* En-tête de la sous-page */}
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",flexWrap:"wrap",gap:"10px",marginBottom:"14px"}}>
                 <div>
-                  <div style={{fontFamily:"Georgia,serif",fontSize:"20px",color:"#2C3E50"}}>📎 Justificatifs</div>
-                  <div style={{fontSize:"12px",color:"#7a6840"}}>{justifs.length} document(s) · factures, certificats bio, fiches techniques, calendriers, documents officiels et bulletins du labo</div>
-                </div>
-                <div style={{display:"flex",gap:"8px",flexWrap:"wrap"}}>
-                  <button type="button" style={{...s.ghost,opacity:liste.length&&!justZip?1:0.5}} disabled={!liste.length||justZip} onClick={()=>telechargerZipJustifs(liste)}>{justZip?"Préparation…":`⬇ Télécharger la sélection (${liste.length})`}</button>
-                  <button type="button" style={s.btn} onClick={()=>ouvrirForm(null)}>+ Ajouter un justificatif</button>
-                </div>
-              </div>
-
-              {/* À vérifier pour l'audit bio */}
-              <div style={{...s.card,marginBottom:"14px",borderLeft:`3px solid ${nbVerif?"#c47800":"#1a7a40"}`}}>
-                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"10px",flexWrap:"wrap",cursor:"pointer"}} onClick={()=>setJustVerifOuvert(v=>!v)}>
-                  <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50"}}>
-                    <span style={{display:"inline-block",width:"14px",fontSize:"11px",transform:justVerifOuvert?"none":"rotate(-90deg)",transition:"transform 0.15s"}}>▾</span>
-                    {nbVerif ? `⚠ À vérifier pour l'audit bio — ${nbVerif} point(s)` : "✓ Justificatifs complets pour l'audit bio"}
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"20px",color:"#2C3E50"}}>📎 Justificatifs — {titre}</div>
+                  <div style={{fontSize:"12px",color:"#7a6840"}}>
+                    {sousPage==="justif_audit" ? (nbVerif?`${nbVerif} point(s) à vérifier`:"Tout est en ordre") : `${liste.length} document(s)${justCamp?` · campagne ${justCamp}`:""}`}
                   </div>
-                  <div style={{display:"flex",gap:"8px",alignItems:"center"}} onClick={e=>e.stopPropagation()}>
-                    <span style={{fontSize:"11px",color:"#7a6840"}}>Produits utilisés en</span>
-                    <select style={{...s.sel,width:"auto",padding:"4px 8px"}} value={Y} onChange={e=>setJustVerifCamp(e.target.value)}>
+                </div>
+                <div style={{display:"flex",gap:"8px",flexWrap:"wrap",alignItems:"center"}}>
+                  {sousPage==="justif_audit" ? (<>
+                    <span style={{fontSize:"12px",color:"#7a6840"}}>Produits utilisés en</span>
+                    <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={Y} onChange={e=>setJustVerifCamp(e.target.value)}>
                       {[...new Set([Y, ...campsDispo])].sort().reverse().map(c=><option key={c} value={c}>{c}</option>)}
                     </select>
-                    <label style={{fontSize:"11px",color:"#7a6840",display:"flex",alignItems:"center",gap:"4px",cursor:"pointer"}}><input type="checkbox" checked={justVerifTout} onChange={e=>setJustVerifTout(e.target.checked)}/> tout afficher</label>
-                  </div>
+                    <label style={{fontSize:"12px",color:"#7a6840",display:"flex",alignItems:"center",gap:"4px",cursor:"pointer"}}><input type="checkbox" checked={justVerifTout} onChange={e=>setJustVerifTout(e.target.checked)}/> tout afficher</label>
+                  </>) : (<>
+                    <input style={{...s.inp,width:"210px",padding:"6px 10px"}} placeholder="Rechercher…" value={justRecherche} onChange={e=>setJustRecherche(e.target.value)}/>
+                    <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={justCamp} onChange={e=>setJustCamp(e.target.value)}>
+                      <option value="">Toutes les campagnes</option>
+                      {campsDispo.map(c=><option key={c} value={c}>Campagne {c}</option>)}
+                    </select>
+                    <button type="button" style={{...s.ghost,opacity:liste.length&&!justZip?1:0.5}} disabled={!liste.length||justZip} onClick={()=>telechargerZipJustifs(liste)} title="Télécharger les documents affichés dans un fichier ZIP">{justZip?"Préparation…":"⬇ ZIP"}</button>
+                  </>)}
+                  <button type="button" style={s.btn} onClick={()=>ouvrirForm(null)}>+ Ajouter</button>
                 </div>
-                {justVerifOuvert&&(
-                  <div style={{marginTop:"10px"}}>
-                    <div style={{fontSize:"11px",fontWeight:600,color:"#7a5200",margin:"4px 0"}}>Certificats bio des fournisseurs</div>
-                    {(justVerifTout ? fournStock.map(f=>({f, e:etatFourn(f)})) : certifsAProbleme).length===0
-                      ? <div style={{fontSize:"12px",color:"#1a7a40"}}>Tous les fournisseurs ont un certificat bio valide.</div>
-                      : <div style={{display:"flex",gap:"6px",flexWrap:"wrap"}}>
-                          {(justVerifTout ? fournStock.map(f=>({f, e:etatFourn(f)})) : certifsAProbleme).map(({f,e})=>(
-                            <button key={f} type="button" onClick={()=>{ setJustFourn(f); setJustDom(""); setJustCat(""); setJustType(""); setJustVue("fournisseurs"); }} title="Voir les documents de ce fournisseur"
-                              style={{display:"inline-flex",flexDirection:"column",alignItems:"flex-start",gap:"2px",background:e.bg,color:e.c,border:"none",borderRadius:"6px",padding:"5px 10px",cursor:"pointer",textAlign:"left"}}>
-                              <span style={{fontSize:"12px",fontWeight:600}}>{f}</span><span style={{fontSize:"10px"}}>{e.txt}</span>
-                            </button>
-                          ))}
-                        </div>}
-                    <div style={{fontSize:"11px",fontWeight:600,color:"#7a5200",margin:"12px 0 4px"}}>Produits utilisés en {Y} ({prodsUtilises.length}) : facture, fiche technique et certificat du fournisseur</div>
-                    {prodsUtilises.length===0 ? <div style={{fontSize:"12px",color:"#9a8870"}}>Aucun produit saisi pour {Y} (traitements, biodynamie, amendements, vendanges, mouvements, tirages).</div>
-                    : (justVerifTout ? lignesVerif : lignesVerif.filter(l=>!l.ok)).length===0 ? <div style={{fontSize:"12px",color:"#1a7a40"}}>Tous les produits utilisés ont leurs justificatifs.</div>
-                    : <div style={{maxHeight:"300px",overflow:"auto",border:"0.5px solid #e0d4bc",borderRadius:"6px"}}>
-                        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
-                          <thead style={{position:"sticky",top:0,background:"#F0EDE8"}}><tr>{["Produit","Utilisé dans","Fournisseur","Facture","Fiche technique","Certificat bio"].map(h=>th(h))}</tr></thead>
+              </div>
+              {justCat&&domPage&&(
+                <div style={{display:"inline-flex",alignItems:"center",gap:"8px",background:D.bg,color:D.c,borderRadius:"14px",padding:"4px 12px",fontSize:"12px",marginBottom:"12px"}}>
+                  Seulement : {JUSTIF_CATS.find(c=>c.cat===justCat)?.lbl}
+                  <button type="button" onClick={()=>setJustCat("")} style={{background:"none",border:"none",color:D.c,cursor:"pointer",fontSize:"13px",padding:0}} title="Afficher tout le domaine">✕</button>
+                </div>
+              )}
+
+              {/* Domaine : documents rangés par type */}
+              {domPage&&(liste.length===0
+                ? <div style={{...s.card,textAlign:"center",padding:"30px",color:"#9a8870"}}>Aucun document{justCamp?` pour la campagne ${justCamp}`:""}. Ajoutez-en avec « + Ajouter ».</div>
+                : Object.entries(JUSTIF_TYPES).map(([tk,t])=>{
+                    const docs = liste.filter(p=>p._type===tk); if(!docs.length) return null;
+                    const plusieursCats = new Set(liste.map(p=>p._cat)).size>1;
+                    return (
+                      <div key={tk} style={{...s.card,padding:0,marginBottom:"14px",overflow:"auto"}}>
+                        <div style={{padding:"10px 14px",fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50",borderBottom:"0.5px solid #e0d4bc"}}>{t.ic} {t.lbl} <span style={{fontSize:"12px",color:"#9a8870"}}>({docs.length})</span></div>
+                        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px",tableLayout:"fixed",minWidth:"760px"}}>
+                          <colgroup><col style={{width:"100px"}}/><col/>{plusieursCats&&<col style={{width:"170px"}}/>}<col style={{width:"160px"}}/><col style={{width:"60px"}}/><col style={{width:"200px"}}/><col style={{width:"290px"}}/></colgroup>
                           <tbody>
-                            {(justVerifTout ? lignesVerif : lignesVerif.filter(l=>!l.ok)).map(l=>(
-                              <tr key={l.cle} style={{borderTop:"0.5px solid #eee4d0",cursor:"pointer"}} title="Voir les documents qui citent ce produit" onClick={()=>{ setJustRecherche(l.nom); setJustDom(""); setJustCat(""); setJustType(""); setJustFourn(""); setJustCamp(""); setJustVue("liste"); }}>
-                                <td style={{padding:"5px 9px",fontWeight:600,color:"#2C3E50"}}>{l.nom}</td>
-                                <td style={{padding:"5px 9px",fontSize:"11px",color:"#7a6840"}}>{l.usages.join(", ")}</td>
-                                <td style={{padding:"5px 9px",fontSize:"11px"}}>{l.fourn||<span style={{color:"#c47800"}}>non renseigné</span>}</td>
-                                <td style={{padding:"5px 9px",textAlign:"center"}}>{ico(l.facture)}</td>
-                                <td style={{padding:"5px 9px",textAlign:"center"}}>{ico(l.fiche)}</td>
-                                <td style={{padding:"5px 9px"}}>{l.certif ? <span style={{fontSize:"10px",background:l.certif.bg,color:l.certif.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{l.certif.txt}</span> : <span style={{fontSize:"10px",color:"#c47800"}}>fournisseur inconnu</span>}</td>
+                            {docs.map(p=>(
+                              <tr key={p._src+p.id} style={{borderTop:"0.5px solid #eee4d0",verticalAlign:"top"}}>
+                                <td style={{padding:"7px 12px",whiteSpace:"nowrap",color:"#6a5838"}}>{p._date?fmt(p._date):"-"}</td>
+                                <td style={{padding:"7px 9px"}}><div style={{fontWeight:500,color:"#1a1205",wordBreak:"break-word"}}>{p.nom||"(sans nom)"}</div>{p.produits&&<div style={{fontSize:"10px",color:"#7a6840"}}>Produits : {p.produits}</div>}</td>
+                                {plusieursCats&&<td style={{padding:"7px 9px",whiteSpace:"nowrap"}}><span style={{fontSize:"10px",background:D.bg,color:D.c,borderRadius:"8px",padding:"1px 7px"}}>{p._catLbl}</span></td>}
+                                <td style={{padding:"7px 9px",color:"#4a3c24"}}>{p.fournisseur||""}</td>
+                                <td style={{padding:"7px 9px",fontFamily:"monospace",color:"#7a6840"}}>{p._camp}</td>
+                                <td style={{padding:"7px 9px"}}>{badgeValidite(p)}</td>
+                                <td style={{padding:"7px 12px",whiteSpace:"nowrap",textAlign:"right"}}>{btnAct(p)}</td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
-                      </div>}
-                    <div style={{fontSize:"10px",color:"#9a8870",marginTop:"6px",lineHeight:1.5}}>Un document est rattaché à un produit quand le nom du produit figure dans son champ « Produits » ou dans son nom. Une facture du fournisseur datée de la campagne compte aussi. Cliquez sur une ligne pour voir les documents correspondants.</div>
-                  </div>
-                )}
-              </div>
+                      </div>
+                    );
+                  }))}
 
-              {/* Compteurs / filtres par domaine */}
-              <div style={{display:"flex",gap:"8px",flexWrap:"wrap",marginBottom:"8px"}}>
-                {[["",{lbl:"Tous",ic:"📎",c:"#2C3E50",bg:"#F0EDE8"}], ...Object.entries(JUSTIF_DOMAINES)].map(([k,d])=>{
-                  const n = baseAutres.filter(p=>!k || p._dom===k).length; if(k && !n) return null;
-                  const actif = justDom===k;
-                  return (
-                    <button key={k||"tous"} type="button" onClick={()=>{ setJustDom(k); setJustCat(""); }}
-                      style={{border:`1.5px solid ${actif?d.c:"transparent"}`,background:d.bg,color:d.c,borderRadius:"8px",padding:"6px 14px",cursor:"pointer",textAlign:"left",minWidth:"96px"}}>
-                      <div style={{fontSize:"20px",fontWeight:700,fontFamily:"monospace",lineHeight:1.1}}>{n}</div>
-                      <div style={{fontSize:"11px",whiteSpace:"nowrap"}}>{d.ic} {d.lbl}</div>
-                    </button>
-                  );
-                })}
-              </div>
-              {justDom&&(
-                <div style={{display:"flex",gap:"6px",flexWrap:"wrap",marginBottom:"8px"}}>
-                  {chip(!justCat, ()=>setJustCat(""), `Tout ${JUSTIF_DOMAINES[justDom]?.lbl||""}`, JUSTIF_DOMAINES[justDom], "tout")}
-                  {JUSTIF_CATS.filter(c=>c.dom===justDom).map(c=>{ const n=baseAutres.filter(p=>p._cat===c.cat).length; return n||justCat===c.cat ? chip(justCat===c.cat, ()=>setJustCat(c.cat), `${c.lbl} (${n})`, JUSTIF_DOMAINES[justDom], c.cat) : null; })}
-                </div>
-              )}
-              <div style={{display:"flex",gap:"6px",flexWrap:"wrap",marginBottom:"10px"}}>
-                {chip(!justType, ()=>setJustType(""), `Tous les types (${baseType.length})`, undefined, "tt")}
-                {Object.entries(JUSTIF_TYPES).map(([k,t])=>{ const n=baseType.filter(p=>p._type===k).length; return n||justType===k ? chip(justType===k, ()=>setJustType(k), `${t.ic} ${t.lbl} (${n})`, undefined, k) : null; })}
-              </div>
-              <div style={{display:"flex",gap:"10px",flexWrap:"wrap",alignItems:"center",marginBottom:"12px",padding:"10px 14px",background:"#F8F6F2",border:"1px solid #cfc0a0",borderRadius:"8px"}}>
-                <input style={{...s.inp,width:"240px",padding:"6px 10px"}} placeholder="Rechercher : produit, fournisseur, nom…" value={justRecherche} onChange={e=>setJustRecherche(e.target.value)}/>
-                <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={justCamp} onChange={e=>setJustCamp(e.target.value)}>
-                  <option value="">Toutes les campagnes</option>
-                  {campsDispo.map(c=><option key={c} value={c}>Campagne {c}</option>)}
-                </select>
-                <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={justFourn} onChange={e=>setJustFourn(e.target.value)}>
-                  <option value="">Tous les fournisseurs</option>
-                  {fournDispo.map(f=><option key={f} value={f}>{f}</option>)}
-                </select>
-                {(justRecherche||justCamp||justFourn||justDom||justType)&&<button type="button" style={s.ghostSm} onClick={()=>{setJustRecherche("");setJustCamp("");setJustFourn("");setJustDom("");setJustCat("");setJustType("");}}>Effacer les filtres</button>}
-                <div style={{marginLeft:"auto",display:"flex",border:"1px solid #c8b894",borderRadius:"6px",overflow:"hidden"}}>
-                  {[["liste","Liste"],["fournisseurs","Par fournisseur"]].map(([k,l])=>(
-                    <button key={k} type="button" onClick={()=>setJustVue(k)} style={{border:"none",padding:"6px 12px",fontSize:"12px",cursor:"pointer",background:justVue===k?"#8B7355":"transparent",color:justVue===k?"#fff":"#5a4a30"}}>{l}</button>
-                  ))}
-                </div>
-              </div>
-
-              {justVue==="liste" ? (
-                <div style={{...s.card,padding:0,overflow:"auto"}}>
-                  <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
-                    <thead style={{background:"#F0EDE8"}}><tr>{["Date","Type","Classement","Document","Fournisseur","Campagne","Validité",""].map((h,i)=>th(h,"h"+i))}</tr></thead>
-                    <tbody>
-                      {liste.map(p=>{ const d=JUSTIF_DOMAINES[p._dom]||JUSTIF_DOMAINES.autre; const t=JUSTIF_TYPES[p._type]||JUSTIF_TYPES.autre; return (
-                        <tr key={p._src+p.id} style={{borderTop:"0.5px solid #eee4d0",verticalAlign:"top"}}>
-                          <td style={{padding:"7px 9px",whiteSpace:"nowrap",color:"#6a5838"}}>{p._date?fmt(p._date):"-"}</td>
-                          <td style={{padding:"7px 9px",whiteSpace:"nowrap"}}>{t.ic} {t.lbl}</td>
-                          <td style={{padding:"7px 9px",whiteSpace:"nowrap"}}><span style={{fontSize:"10px",background:d.bg,color:d.c,borderRadius:"8px",padding:"1px 7px"}}>{d.ic} {d.lbl}</span><div style={{fontSize:"10px",color:"#9a8870",marginTop:"2px"}}>{p._catLbl}</div></td>
-                          <td style={{padding:"7px 9px",maxWidth:"300px"}}><div style={{fontWeight:500,color:"#1a1205",wordBreak:"break-word"}}>{p.nom||"(sans nom)"}</div>{p.produits&&<div style={{fontSize:"10px",color:"#7a6840"}}>Produits : {p.produits}</div>}</td>
-                          <td style={{padding:"7px 9px"}}>{p.fournisseur||<span style={{color:"#c8baa0"}}>-</span>}</td>
-                          <td style={{padding:"7px 9px",fontFamily:"monospace"}}>{p._camp||"-"}</td>
-                          <td style={{padding:"7px 9px"}}>{badgeValidite(p)}</td>
-                          <td style={{padding:"7px 9px",whiteSpace:"nowrap"}}>
-                            <button type="button" style={{...s.btnSm,fontSize:"10px",padding:"4px 8px"}} onClick={()=>p._src==="pdfFactures"?openPdfFacture(p):openPdf(p)}>Ouvrir</button>
-                            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",marginLeft:"4px"}} onClick={()=>ouvrirForm(p)}>Modifier</button>
-                            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",marginLeft:"4px",color:"#cc2222",borderColor:"#f0b4b4"}} onClick={()=>p._src==="pdfFactures"?deleteFacture(p.id):deletePdf(p)}>Sup.</button>
-                          </td>
-                        </tr>
-                      ); })}
-                      {liste.length===0&&<tr><td colSpan={8} style={{padding:"24px",textAlign:"center",color:"#9a8870"}}>Aucun document avec ces critères.</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
+              {/* Par fournisseur */}
+              {sousPage==="justif_fournisseurs"&&(
                 <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(300px,1fr))",gap:"12px"}}>
-                  {[...new Set([...liste.map(p=>(p.fournisseur||"").trim()||"(fournisseur non renseigné)"), ...(!justType&&!justDom&&!q&&!justCamp?fournStock.filter(f=>!justFourn||nrm(f)===nrm(justFourn)):[])])].sort((a,b)=>a.localeCompare(b,"fr")).map(f=>{
+                  {[...new Set([...liste.map(p=>(p.fournisseur||"").trim()||"(fournisseur non renseigné)"), ...(!q&&!justCamp?fournStock:[])])].sort((a,b)=>a.localeCompare(b,"fr")).map(f=>{
                     const docs = liste.filter(p=>((p.fournisseur||"").trim()||"(fournisseur non renseigné)")===f);
                     const e = f.startsWith("(") ? null : etatFourn(f);
                     return (
@@ -6625,7 +6646,7 @@ export default function App() {
                           {e&&<span style={{fontSize:"10px",background:e.bg,color:e.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{e.txt}</span>}
                         </div>
                         <div style={{fontSize:"11px",color:"#7a6840",marginBottom:"6px"}}>{Object.entries(JUSTIF_TYPES).map(([k,t])=>{ const n=docs.filter(p=>p._type===k).length; return n?`${t.ic} ${n} ${t.lbl.toLowerCase()}`:null; }).filter(Boolean).join(" · ")||"Aucun document"}</div>
-                        {docs.slice(0,8).map(p=>(
+                        {docs.map(p=>(
                           <div key={p._src+p.id} style={{display:"flex",alignItems:"center",gap:"6px",padding:"4px 0",borderTop:"0.5px solid #eee4d0",fontSize:"11px"}}>
                             <span>{JUSTIF_TYPES[p._type]?.ic}</span>
                             <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={p.nom}>{p.nom}</span>
@@ -6633,12 +6654,99 @@ export default function App() {
                             <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 6px"}} onClick={()=>p._src==="pdfFactures"?openPdfFacture(p):openPdf(p)}>Ouvrir</button>
                           </div>
                         ))}
-                        {docs.length>8&&<button type="button" style={{...s.ghostSm,fontSize:"10px",marginTop:"4px"}} onClick={()=>{ setJustFourn(f); setJustVue("liste"); }}>Voir les {docs.length} documents</button>}
                       </div>
                     );
                   })}
                 </div>
               )}
+
+              {/* À vérifier pour l'audit bio */}
+              {sousPage==="justif_audit"&&(
+                <div style={s.card}>
+                  <div style={{fontSize:"12px",fontWeight:600,color:"#7a5200",margin:"0 0 6px"}}>Certificats bio des fournisseurs</div>
+                  {(justVerifTout ? fournStock.map(f=>({f, e:etatFourn(f)})) : certifsAProbleme).length===0
+                    ? <div style={{fontSize:"12px",color:"#1a7a40"}}>Tous les fournisseurs ont un certificat bio valide.</div>
+                    : <div style={{display:"flex",gap:"6px",flexWrap:"wrap"}}>
+                        {(justVerifTout ? fournStock.map(f=>({f, e:etatFourn(f)})) : certifsAProbleme).map(({f,e})=>(
+                          <button key={f} type="button" onClick={()=>{ setJustRecherche(f); setJustCamp(""); setView("justif_fournisseurs"); }} title="Voir les documents de ce fournisseur"
+                            style={{display:"inline-flex",flexDirection:"column",alignItems:"flex-start",gap:"2px",background:e.bg,color:e.c,border:"none",borderRadius:"6px",padding:"5px 10px",cursor:"pointer",textAlign:"left"}}>
+                            <span style={{fontSize:"12px",fontWeight:600}}>{f}</span><span style={{fontSize:"10px"}}>{e.txt}</span>
+                          </button>
+                        ))}
+                      </div>}
+                  <div style={{fontSize:"12px",fontWeight:600,color:"#7a5200",margin:"16px 0 6px"}}>Produits utilisés en {Y} ({prodsUtilises.length}) : facture, fiche technique et certificat du fournisseur</div>
+                  {prodsUtilises.length===0 ? <div style={{fontSize:"12px",color:"#9a8870"}}>Aucun produit saisi pour {Y} (traitements, biodynamie, amendements, vendanges, mouvements, tirages).</div>
+                  : (justVerifTout ? lignesVerif : lignesVerif.filter(l=>!l.ok)).length===0 ? <div style={{fontSize:"12px",color:"#1a7a40"}}>Tous les produits utilisés ont leurs justificatifs.</div>
+                  : <div style={{border:"0.5px solid #e0d4bc",borderRadius:"6px",overflow:"auto"}}>
+                      <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                        <thead style={{background:"#F0EDE8"}}><tr>{["Produit","Utilisé dans","Fournisseur","Facture","Fiche technique","Certificat bio"].map(h=>th(h))}</tr></thead>
+                        <tbody>
+                          {(justVerifTout ? lignesVerif : lignesVerif.filter(l=>!l.ok)).map(l=>(
+                            <tr key={l.cle} style={{borderTop:"0.5px solid #eee4d0",cursor:"pointer"}} title="Voir les documents qui citent ce produit" onClick={()=>voirDocsProduit(l.nom)}>
+                              <td style={{padding:"6px 9px",fontWeight:600,color:"#2C3E50"}}>{l.nom}</td>
+                              <td style={{padding:"6px 9px",fontSize:"11px",color:"#7a6840"}}>{l.usages.join(", ")}</td>
+                              <td style={{padding:"6px 9px",fontSize:"11px"}}>{l.fourn||<span style={{color:"#c47800"}}>non renseigné</span>}</td>
+                              <td style={{padding:"6px 9px",textAlign:"center"}}>{ico(l.facture)}</td>
+                              <td style={{padding:"6px 9px",textAlign:"center"}}>{ico(l.fiche)}</td>
+                              <td style={{padding:"6px 9px"}}>{l.certif ? <span style={{fontSize:"10px",background:l.certif.bg,color:l.certif.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{l.certif.txt}</span> : <span style={{fontSize:"10px",color:"#c47800"}}>fournisseur inconnu</span>}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>}
+                  <div style={{fontSize:"10px",color:"#9a8870",marginTop:"8px",lineHeight:1.5}}>Un document est rattaché à un produit quand le nom du produit figure dans son champ « Produits » ou dans son nom. Une facture du fournisseur datée de la campagne compte aussi. Cliquez sur une ligne pour voir les documents correspondants.</div>
+                </div>
+              )}
+
+              {/* Facture → entrées en stock */}
+              {stockFact&&(()=>{
+                const st = stockFact; const maj = (key,ch) => setStockFact(x=>({...x, lignes:x.lignes.map(l=>l.key===key?{...l,...ch}:l)}));
+                const deja = (st.doc.entreesStock||[]);
+                const nbSel = st.lignes.filter(l=>l.inclure && l.produitId && parseFloat(String(l.quantite).replace(",","."))>0).length;
+                return (
+                  <div style={{position:"fixed",inset:0,background:"rgba(30,20,5,0.45)",zIndex:1000,display:"flex",alignItems:"flex-start",justifyContent:"center",padding:"40px 14px",overflow:"auto"}} onClick={()=>setStockFact(null)}>
+                    <div style={{...s.card,maxWidth:"980px",width:"100%"}} onClick={e=>e.stopPropagation()}>
+                      <div style={{display:"flex",justifyContent:"space-between",gap:"10px",alignItems:"flex-start"}}>
+                        <div>
+                          <div style={{fontFamily:"Georgia,serif",fontSize:"18px",color:"#2C3E50"}}>📥 Ajouter au stock produits</div>
+                          <div style={{fontSize:"11px",color:"#9a8870"}}>{st.doc.nom}{st.doc.fournisseur?` · ${st.doc.fournisseur}`:""}{st.doc._date?` · ${fmt(st.doc._date)}`:""}</div>
+                        </div>
+                        <button type="button" style={s.ghostSm} onClick={()=>st.doc._src==="pdfFactures"?openPdfFacture(st.doc):openPdf(st.doc)}>Voir la facture</button>
+                      </div>
+                      {deja.length>0&&<div style={{background:"#fff4e0",border:"1px solid #e0c080",borderRadius:"6px",padding:"7px 10px",fontSize:"12px",color:"#7a5200",margin:"10px 0"}}>
+                        ⚠ Cette facture a déjà été ajoutée au stock : {deja.map(e=>`${e.quantite} ${e.unite} ${e.nom} (${fmt(e.date)})`).join(", ")}. N'ajoutez que ce qui manque.</div>}
+                      {st.chargement ? <div style={{padding:"24px",textAlign:"center",color:"#7a6840"}}>Lecture de la facture…</div> : (<>
+                        {st.erreur&&<div style={{fontSize:"12px",color:"#b03a2e",margin:"10px 0"}}>La facture n'a pas pu être lue ({st.erreur}). Vous pouvez saisir les quantités à la main.</div>}
+                        {!st.erreur&&st.nbLignesTexte===0&&<div style={{fontSize:"12px",color:"#a0520a",margin:"10px 0"}}>Aucun texte lisible : cette facture est sans doute scannée (image). Saisissez les quantités à la main.</div>}
+                        {!st.erreur&&st.nbLignesTexte>0&&st.lignes.length===0&&<div style={{fontSize:"12px",color:"#a0520a",margin:"10px 0"}}>Aucun produit de votre stock n'a été reconnu sur cette facture. Ajoutez les lignes à la main (ou créez d'abord le produit dans Vigne › Stock Produits).</div>}
+                        <div style={{fontSize:"11px",color:"#7a6840",margin:"10px 0 6px"}}>Vérifiez chaque quantité : elle est exprimée dans l'unité du produit en stock (nombre × conditionnement).</div>
+                        <div style={{border:"0.5px solid #e0d4bc",borderRadius:"6px",overflow:"auto"}}>
+                          <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                            <thead style={{background:"#F0EDE8"}}><tr>{["","Ligne de la facture","Produit du stock","Quantité à ajouter","Stock actuel → après"].map((h,i)=><th key={i} style={{textAlign:"left",padding:"7px 9px",fontSize:"10px",letterSpacing:"0.05em",textTransform:"uppercase",color:"#8a7248",fontWeight:600}}>{h}</th>)}</tr></thead>
+                            <tbody>
+                              {st.lignes.map(l=>{ const sp=stockProduits.find(x=>x.id===l.produitId); const q=parseFloat(String(l.quantite).replace(",",".")); const avant=parseFloat(sp?.stockActuel)||0; return (
+                                <tr key={l.key} style={{borderTop:"0.5px solid #eee4d0",opacity:l.inclure?1:0.5,verticalAlign:"top"}}>
+                                  <td style={{padding:"6px 9px"}}><input type="checkbox" checked={l.inclure} onChange={e=>maj(l.key,{inclure:e.target.checked})}/></td>
+                                  <td style={{padding:"6px 9px",fontSize:"11px",color:"#6a5838",fontFamily:"monospace",maxWidth:"340px",wordBreak:"break-word"}}>{l.texte||<i style={{color:"#9a8870"}}>ligne ajoutée à la main</i>}{l.detail&&<div style={{color:"#9a8870"}}>lu : {l.detail}</div>}</td>
+                                  <td style={{padding:"6px 9px"}}><select style={{...s.sel,padding:"4px 6px",fontSize:"12px"}} value={l.produitId||""} onChange={e=>maj(l.key,{produitId:e.target.value})}>
+                                    <option value="">— choisir —</option>{[...stockProduits].sort((a,b)=>a.nom.localeCompare(b.nom,"fr")).map(x=><option key={x.id} value={x.id}>{x.nom}</option>)}</select></td>
+                                  <td style={{padding:"6px 9px",whiteSpace:"nowrap"}}><input style={{...s.inp,width:"90px",padding:"4px 6px"}} inputMode="decimal" value={l.quantite} onChange={e=>maj(l.key,{quantite:e.target.value, inclure:true})}/> <span style={{color:"#7a6840"}}>{sp?.unite||""}</span></td>
+                                  <td style={{padding:"6px 9px",fontFamily:"monospace",whiteSpace:"nowrap",color:"#4a3c24"}}>{sp?`${avant} → ${q>0?Math.round((avant+q)*100)/100:avant} ${sp.unite||""}`:"-"}</td>
+                                </tr>
+                              ); })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <button type="button" style={{...s.ghostSm,marginTop:"8px"}} onClick={()=>setStockFact(x=>({...x, lignes:[...x.lignes, {key:"m"+Date.now(), texte:"", produitId:"", quantite:"", detail:"", inclure:true}]}))}>+ Ajouter une ligne</button>
+                      </>)}
+                      <div style={{display:"flex",justifyContent:"flex-end",gap:"8px",marginTop:"14px"}}>
+                        <button type="button" style={s.ghost} onClick={()=>setStockFact(null)}>Annuler</button>
+                        <button type="button" style={{...s.btn,opacity:nbSel?1:0.5}} disabled={!nbSel} onClick={validerEntreeStock}>Ajouter au stock ({nbSel})</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Formulaire d'ajout / de modification */}
               {justForm&&(()=>{
