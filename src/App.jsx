@@ -74,6 +74,39 @@ const fmt = (d) => {
 };
 
 // -- Persistance de la navigation dans l'URL (pour rester sur la meme page apres un rafraichissement) --
+// ===== Justificatifs : classement de tous les documents (collections pdfDocs + pdfFactures) =====
+const JUSTIF_DOMAINES = {
+  vigne:    {lbl:"Vigne",          ic:"🌿", c:"#2d6a00", bg:"#e6f2dc"},
+  vinif:    {lbl:"Vinification",   ic:"🍷", c:"#7a1f3d", bg:"#f5e3ea"},
+  stock:    {lbl:"Stock produits", ic:"📦", c:"#7a5200", bg:"#f5ead4"},
+  officiel: {lbl:"Officiel",       ic:"🏛", c:"#185FA5", bg:"#e6f0fb"},
+  labo:     {lbl:"Laboratoire",    ic:"🧪", c:"#533AB7", bg:"#ece6f7"},
+  autre:    {lbl:"Divers",         ic:"📁", c:"#6a5838", bg:"#f0ede8"},
+};
+const JUSTIF_CATS = [
+  {cat:"traitements",         dom:"vigne",    lbl:"Traitements"},
+  {cat:"biodynamie",          dom:"vigne",    lbl:"Biodynamie"},
+  {cat:"amendements",         dom:"vigne",    lbl:"Amendements"},
+  {cat:"oeno_vendanges",      dom:"vinif",    lbl:"Vendanges / pressoir"},
+  {cat:"oeno_mouvements",     dom:"vinif",    lbl:"Élevage / mouvements"},
+  {cat:"oeno_tirages",        dom:"vinif",    lbl:"Tirage"},
+  {cat:"stock_produits",      dom:"stock",    lbl:"Achats de produits"},
+  {cat:"declaration_recolte", dom:"officiel", lbl:"Déclaration de récolte"},
+  {cat:"parcellaire_civc",    dom:"officiel", lbl:"Parcellaire CIVC"},
+  {cat:"autre_officiel",      dom:"officiel", lbl:"Autre document officiel"},
+  {cat:"analyses_labo",       dom:"labo",     lbl:"Bulletins d'analyses"},
+  {cat:"autre",               dom:"autre",    lbl:"Divers"},
+];
+const JUSTIF_TYPES = {
+  facture:          {lbl:"Facture / BL",            ic:"🧾"},
+  certificat_bio:   {lbl:"Certificat bio",          ic:"🌿"},
+  fiche_technique:  {lbl:"Fiche technique",         ic:"📋"},
+  calendrier:       {lbl:"Calendrier / prestataire",ic:"📅"},
+  officiel:         {lbl:"Document officiel",       ic:"🏛"},
+  bulletin_analyse: {lbl:"Bulletin d'analyses",     ic:"🧪"},
+  autre:            {lbl:"Autre",                   ic:"📄"},
+};
+
 // Menu principal regroupé par étape du travail ; chaque rubrique affiche ses sous-onglets
 const MENU_GROUPES = [
   {id:"accueil",  lbl:"Accueil",         pages:[["dashboard","Accueil"]]},
@@ -82,9 +115,10 @@ const MENU_GROUPES = [
   {id:"chai",     lbl:"Chai",            pages:[["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["assemblage","Assemblage"]]},
   {id:"suivi",    lbl:"Suivi des vins",  pages:[["analyses","Analyses"],["degustations","Dégustation"]]},
   {id:"tirage",   lbl:"Tirage & Stock",  pages:[["tirages","Tirage"],["stock","Stock"]]},
+  {id:"justif",   lbl:"Justificatifs",   pages:[["justificatifs","Justificatifs"]]},
 ];
 const groupeDeVue = (v) => MENU_GROUPES.find(g=>g.pages.some(([x])=>x===(v==="fiche"?"tonneaux":v))) || MENU_GROUPES[0];
-const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche"];
+const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche","justificatifs"];
 const getInitialView = () => {
   try {
     const v = new URLSearchParams(window.location.search).get("view");
@@ -1012,7 +1046,8 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
   if(expires.length) alertes.push(`Certificat(s) expirant avant la fin de la période : ${expires.map(c=>`${c.fournisseur||c.nom} (${fmtD(c.dateValidite)})`).join(", ")}.`);
 
   // ===== 06 Factures du stock produits (onglet Vigne > Stock Produits) =====
-  const factStock = (data.pdfFactures||[]).filter(f=>dansPeriode(f.dateUpload));
+  const factStock = [...(data.pdfFactures||[]).filter(f=>dansPeriode(f.dateUpload)),
+    ...(data.pdfDocs||[]).filter(p=>p.categorie==="stock_produits" && p.typeDoc!=="certificat_bio" && docRetenu(p))];
   if(factStock.length){
     const d06 = racine.folder("06_Factures_stock_produits");
     factStock.forEach(f=>ajouterPdf(d06, "06", f));
@@ -1222,6 +1257,19 @@ export default function App() {
   const [auditResultat,    setAuditResultat]    = useState(null);
   const [filtreTypeOeno,   setFiltreTypeOeno]   = useState({}); // { vendanges:"tous", tirages:"facture", ... }
   const [pdfFactures,      setPdfFactures]      = useState([]);
+  // Onglet Justificatifs
+  const [justDom,          setJustDom]          = useState("");
+  const [justCat,          setJustCat]          = useState("");
+  const [justType,         setJustType]         = useState("");
+  const [justCamp,         setJustCamp]         = useState("");
+  const [justFourn,        setJustFourn]        = useState("");
+  const [justRecherche,    setJustRecherche]    = useState("");
+  const [justVue,          setJustVue]          = useState("liste");   // liste | fournisseurs
+  const [justForm,         setJustForm]         = useState(null);
+  const [justZip,          setJustZip]          = useState(false);
+  const [justVerifOuvert,  setJustVerifOuvert]  = useState(true);
+  const [justVerifCamp,    setJustVerifCamp]    = useState("");
+  const [justVerifTout,    setJustVerifTout]    = useState(false);
   const [biodynamies,      setBiodynamies]       = useState([]);
   const [showBiodyForm,    setShowBiodyForm]     = useState(false);
   const [editingBiody,     setEditingBiody]      = useState(null);
@@ -1684,6 +1732,93 @@ export default function App() {
   const openPdfFacture = (pdf) => {
     const w = window.open();
     w.document.write(`<iframe src="${pdf.base64}" style="width:100%;height:100vh;border:none;"/>`);
+  };
+
+  // ===== Justificatifs =====
+  // Liste unique de tous les documents, classés par domaine / catégorie / type
+  const justifs = [
+    ...pdfDocs.map(p=>({...p, _src:"pdfDocs"})),
+    ...pdfFactures.map(f=>({...f, categorie:"stock_produits", typeDoc:"facture", campagne:String(f.campagne||(f.dateUpload||"").slice(0,4)), _src:"pdfFactures"})),
+  ].map(p=>{
+    const cat = p.categorie || "traitements";
+    const info = JUSTIF_CATS.find(c=>c.cat===cat) || {cat, dom:"autre", lbl:cat};
+    const type = info.dom==="officiel" ? "officiel" : cat==="analyses_labo" ? "bulletin_analyse"
+      : (p.typeDoc && JUSTIF_TYPES[p.typeDoc]) ? p.typeDoc : (["traitements","biodynamie","amendements"].includes(cat) ? "calendrier" : "facture");
+    const date = String(p.dateFacture || p.dateUpload || "").slice(0,10);
+    return {...p, _cat:cat, _dom:info.dom, _catLbl:info.lbl, _type:type, _date:date, _camp:String(p.campagne || date.slice(0,4) || "")};
+  });
+  const etatCertifJustif = (p) => {
+    if(!p || (p.typeDoc!=="certificat_bio" && p._type!=="certificat_bio") || !p.dateValidite) return null;
+    const jours = Math.round((new Date(p.dateValidite) - new Date(new Date().toISOString().slice(0,10))) / 86400000);
+    if(jours < 0)   return {k:"expire",  txt:`Expiré depuis le ${fmt(p.dateValidite)}`, c:"#b03a2e", bg:"#fbe9e7"};
+    if(jours <= 60) return {k:"bientot", txt:`Expire le ${fmt(p.dateValidite)} (${jours} j)`, c:"#a0520a", bg:"#fbe6d0"};
+    return {k:"valide", txt:`Valide jusqu'au ${fmt(p.dateValidite)}`, c:"#1a7a40", bg:"#e2f2e6"};
+  };
+  // Produits utilisés pendant une campagne (vigne : campagne saisie ; vinification : campagne de vendange de la date)
+  const produitsUtilisesCampagne = (Y) => {
+    const nrm = (x) => String(x||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\s+/g," ").trim();
+    const map = {};
+    const add = (nom, usage) => { const n=String(nom||"").trim(); if(!n) return; const k=nrm(n); (map[k] ||= {cle:k, nom:n, usages:new Set()}).usages.add(usage); };
+    traitements.filter(t=>String(t.campagne)===Y).forEach(t=>(t.produits||[]).forEach(p=>add(p.nom,"Traitements")));
+    biodynamies.filter(b=>String(b.campagne)===Y).forEach(b=>add(b.produit,"Biodynamie"));
+    amendements.filter(a=>String(a.campagne)===Y).forEach(a=>add(a.produit,"Amendements"));
+    vendanges.filter(v=>String(v.date||"").slice(0,4)===Y).forEach(v=>(v.produitsAjoutes||[]).forEach(p=>add(p.nom,"Vendanges")));
+    mouvements.filter(m=>m.produit && String(campagneAnneeDe(m.date))===Y).forEach(m=>add(m.produit,"Mouvements"));
+    tirages.filter(t=>String(campagneAnneeDe(t.date))===Y).forEach(t=>(t.produitsOeno||[]).forEach(p=>add(p.nom,"Tirage")));
+    return Object.values(map).map(x=>({...x, usages:[...x.usages]})).sort((a,b)=>a.nom.localeCompare(b.nom,"fr"));
+  };
+  const telechargerZipJustifs = async (liste) => {
+    setJustZip(true);
+    try {
+      const JSZip = (await import("jszip")).default; const z = new JSZip(); const vus = new Set();
+      const san = (x) => String(x||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-zA-Z0-9._ -]+/g,"_").replace(/\s+/g," ").trim().slice(0,80) || "document";
+      liste.forEach(p=>{
+        const b64 = String(p.base64||"").split(",").pop(); if(!b64) return;
+        const dossier = `${san(JUSTIF_DOMAINES[p._dom]?.lbl)}/${san(p._catLbl)}`;
+        const base = san([p._date, JUSTIF_TYPES[p._type]?.lbl, p.fournisseur, p.nom].filter(Boolean).join(" - "));
+        let nom = `${dossier}/${base}.pdf`, i = 2;
+        while(vus.has(nom)) nom = `${dossier}/${base} (${i++}).pdf`;
+        vus.add(nom); z.file(nom, b64, {base64:true});
+      });
+      const blob = await z.generateAsync({type:"blob"});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = `Justificatifs_${new Date().toISOString().slice(0,10)}.zip`;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url), 5000);
+    } catch(err){ console.error(err); alert("Le ZIP n'a pas pu être créé : "+(err?.message||err)); }
+    setJustZip(false);
+  };
+  // Modifier le classement d'un document (une facture de l'ancien stock produits passe dans pdfDocs)
+  const enregistrerModifJustif = (f) => {
+    const base = f._src==="pdfFactures" ? pdfFactures.find(x=>x.id===f.id) : pdfDocs.find(x=>x.id===f.id);
+    if(!base) return alert("Document introuvable.");
+    const maj = {...base, nom:(f.nom||"").trim()||base.nom, categorie:f.categorie, typeDoc:f.typeDoc, campagne:String(f.campagne||""),
+      fournisseur:(f.fournisseur||"").trim(), produits:(f.produits||"").trim(),
+      dateFacture: f.typeDoc==="facture" ? (f.dateFacture||"") : (base.dateFacture||""),
+      dateValidite: f.typeDoc==="certificat_bio" ? (f.dateValidite||"") : ""};
+    setPdfDocs(prev=>[...prev.filter(x=>x.id!==maj.id), maj]);
+    if(f._src==="pdfFactures") setPdfFactures(prev=>prev.filter(x=>x.id!==f.id));
+    fbSave("pdfDocs", maj.id, maj)
+      .then(()=>{ if(f._src==="pdfFactures") fbDelete("pdfFactures", f.id); })
+      .catch(err=>alert("La modification n'a pas pu être enregistrée : "+(err?.message||err)));
+  };
+  const ouvrirJustificatifs = ({cats=[], campagne=""}={}) => {
+    const c0 = JUSTIF_CATS.find(c=>c.cat===cats[0]);
+    setJustDom(c0?c0.dom:""); setJustCat(cats.length===1?cats[0]:""); setJustType(""); setJustFourn(""); setJustRecherche("");
+    setJustCamp(campagne?String(campagne):""); setJustVue("liste"); setView("justificatifs"); window.scrollTo(0,0);
+  };
+  // Encart des onglets métier : les documents sont gérés dans l'onglet Justificatifs
+  const LienJustificatifs = ({cats, campagne, titre}) => {
+    const n = justifs.filter(p=>cats.includes(p._cat) && (!campagne || p._camp===String(campagne))).length;
+    return (
+      <div style={{...s.card,marginTop:"14px",display:"flex",alignItems:"center",gap:"12px",flexWrap:"wrap",borderLeft:"3px solid #b8860b"}}>
+        <span style={{fontSize:"20px"}}>📎</span>
+        <div style={{flex:"1 1 260px"}}>
+          <div style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#2C3E50"}}>{titre}</div>
+          <div style={{fontSize:"11px",color:"#9a8870"}}>{n} document(s){campagne?` pour ${campagne}`:""} · tous les justificatifs sont regroupés dans l'onglet Justificatifs</div>
+        </div>
+        <button type="button" style={s.ghost} onClick={()=>ouvrirJustificatifs({cats, campagne})}>Ouvrir les justificatifs →</button>
+      </div>
+    );
   };
 
   const submitStockProduit = () => {
@@ -3916,6 +4051,7 @@ export default function App() {
   };
   const renderFacturesOeno = (onglet, annee, verrouille=false) => {
     const categorie = "oeno_"+onglet;
+    if(categorie) return <LienJustificatifs cats={[categorie]} campagne={annee} titre="Produits œnologiques : factures, certificats bio, fiches techniques"/>;
     const anneeAjout = annee || new Date().getFullYear().toString();
     const filtreType = filtreTypeOeno[onglet]||"tous";
     const docsAnnee = pdfDocs.filter(p=>p.categorie===categorie && (!annee || p.campagne===String(annee)));
@@ -4917,14 +5053,6 @@ export default function App() {
                   {/* Actions */}
                   <div style={{display:"flex",gap:"8px",marginBottom:"14px",flexWrap:"wrap",alignItems:"center"}}>
                     <button style={s.btnSm} onClick={()=>{setProduitForm(PRODUIT_EMPTY);setEditingStockProd(null);setShowStockProdForm(true);}}>+ Ajouter un produit</button>
-                    <label style={{...s.btnSm,cursor:"pointer",background:"#F0EDE8",color:"#2C3E50",border:"0.5px solid #d4c4a0"}}>
-                      {uploadingPdf?"Chargement...":"+ Ajouter une facture (PDF)"}
-                      <input type="file" accept=".pdf" style={{display:"none"}} onChange={e=>{
-                        const file=e.target.files[0];
-                        if(file){ const nom=window.prompt("Nom du document",file.name.replace(".pdf","")); if(nom!==null) uploadFacture(file,nom||file.name); }
-                        e.target.value="";
-                      }}/>
-                    </label>
                     <div style={{marginLeft:"auto",fontSize:"11px",color:"#9a8870"}}>{stockProduits.length} produit(s)</div>
                   </div>
                   {stockProduits.length>0&&(
@@ -4988,26 +5116,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {pdfFactures.length>0&&(
-                    <div style={{...s.card,marginBottom:"14px"}}>
-                      <div style={{...s.lbl,marginBottom:"8px"}}>Factures / BL</div>
-                      <div style={{display:"grid",gap:"6px"}}>
-                        {pdfFactures.map(pdf=>(
-                          <div key={pdf.id} style={{display:"flex",alignItems:"center",gap:"10px",padding:"8px 12px",background:"#F0EDE8",borderRadius:"6px",border:"0.5px solid #d4c4a0"}}>
-                            <div style={{width:"28px",height:"28px",background:"#fdd0d0",borderRadius:"4px",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                              <span style={{fontSize:"9px",fontWeight:500,color:"#cc2222",fontFamily:"monospace"}}>PDF</span>
-                            </div>
-                            <div style={{flex:1}}>
-                              <div style={{fontWeight:500,color:"#1a1205",fontSize:"12px"}}>{pdf.nom}</div>
-                              <div style={{fontSize:"10px",color:"#9a8870"}}>{pdf.dateUpload?.slice(0,10)}</div>
-                            </div>
-                            <button style={s.btnSm} onClick={()=>openPdfFacture(pdf)}>Ouvrir</button>
-                            <button style={{...s.ghostSm,color:"#cc2222",borderColor:"#f0b4b4"}} onClick={()=>deleteFacture(pdf.id)}>Sup.</button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                  <div style={{marginBottom:"14px"}}><LienJustificatifs cats={["stock_produits"]} titre="Factures / BL d'achat de produits"/></div>
                   {/* Catalogue rapide */}
                   {stockProduits.length===0&&(
                     <div style={{...s.card,marginBottom:"14px"}}>
@@ -5113,174 +5222,10 @@ export default function App() {
                 </div>
               )}
 
-              {/* Documents PDF - calendriers, factures, certificats bio (traitements, biodynamie, amendements) */}
-              {["traitements","biodynamie","amendements"].includes(vigneTab) && filterTraitAn && (()=>{
-                const TYPES_DOC = {
-                  calendrier:     {lbl:"Calendrier / document prestataire", court:"Calendrier",     icon:"📅", bg:"#e6f0fb", col:"#185FA5"},
-                  facture:        {lbl:"Facture / BL",                      court:"Facture",        icon:"🧾", bg:"#E8E0D0", col:"#7a5200"},
-                  certificat_bio: {lbl:"Certificat bio fournisseur",        court:"Certificat bio", icon:"🌿", bg:"#d4edc0", col:"#2d6a00"},
-                  fiche_technique:{lbl:"Fiche technique produit",           court:"Fiche technique",icon:"📋", bg:"#ece6f7", col:"#533AB7"},
-                };
-                const docsOnglet = pdfDocs.filter(p=>p.campagne===filterTraitAn&&(p.categorie||"traitements")===vigneTab);
-                const docsAffiches = docsOnglet
-                  .filter(p=>filterTypeDoc==="tous"||(p.typeDoc||"calendrier")===filterTypeDoc)
-                  .sort((a,b)=>{
-                    const ordre = {certificat_bio:0,facture:1,fiche_technique:2,calendrier:3};
-                    const d = (ordre[a.typeDoc||"calendrier"]??9)-(ordre[b.typeDoc||"calendrier"]??9);
-                    if(d!==0) return d;
-                    return (a.fournisseur||"").localeCompare(b.fournisseur||"") || (b.dateUpload||"").localeCompare(a.dateUpload||"");
-                  });
-                const nbParType = (t) => docsOnglet.filter(p=>(p.typeDoc||"calendrier")===t).length;
-                // Fournisseurs connus : ceux du stock produits + ceux déjà saisis sur des documents
-                const fournisseursConnus = [...new Set([
-                  ...stockProduits.map(sp=>(sp.fournisseur||"").trim()),
-                  ...pdfDocs.map(p=>(p.fournisseur||"").trim()),
-                ].filter(Boolean))].sort();
-                // Fournisseurs des produits du stock qui n'ont aucun certificat bio valide (toutes campagnes)
-                const today = new Date().toISOString().slice(0,10);
-                const fournStock = [...new Set(stockProduits.filter(sp=>(sp.categorie||"traitement")===({traitements:"traitement",biodynamie:"biodynamie",amendements:"amendement"}[vigneTab])).map(sp=>(sp.fournisseur||"").trim()).filter(Boolean))];
-                const sansCertif = fournStock.filter(f=>!pdfDocs.some(p=>p.typeDoc==="certificat_bio"&&(p.fournisseur||"").trim().toLowerCase()===f.toLowerCase()&&(!p.dateValidite||p.dateValidite>=today)));
-                const etatValidite = (pdf) => {
-                  if(pdf.typeDoc!=="certificat_bio"||!pdf.dateValidite) return null;
-                  const jours = Math.round((new Date(pdf.dateValidite)-new Date(today))/86400000);
-                  if(jours<0)   return {txt:`Expiré depuis le ${fmt(pdf.dateValidite)}`, bg:"#fdd0d0", col:"#cc2222"};
-                  if(jours<=30) return {txt:`Expire le ${fmt(pdf.dateValidite)} (${jours} j)`, bg:"#fbe8c8", col:"#c47800"};
-                  return {txt:`Valide jusqu'au ${fmt(pdf.dateValidite)}`, bg:"#d4edc0", col:"#2d6a00"};
-                };
-                const validerDoc = () => {
-                  if(!docForm?.file) return alert("Choisissez un fichier PDF.");
-                  if(["facture","certificat_bio"].includes(docForm.typeDoc) && !docForm.fournisseur.trim()) return alert("Indiquez le fournisseur.");
-                  uploadPdf(docForm.file, filterTraitAn, docForm.nom.trim()||docForm.file.name.replace(/\.pdf$/i,""), vigneTab,
-                    {typeDoc:docForm.typeDoc, fournisseur:docForm.fournisseur, dateValidite:docForm.typeDoc==="certificat_bio"?docForm.dateValidite:""});
-                  setDocForm(null);
-                };
-                return (
-                <div style={{...s.card,marginTop:"14px"}}>
-                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"12px",flexWrap:"wrap",gap:"8px"}}>
-                    <div style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#2C3E50"}}>Documents : calendriers, factures, certificats bio, fiches techniques</div>
-                    {!closed && !docForm && (
-                      <label style={{...s.btnSm,cursor:"pointer",display:"flex",alignItems:"center",gap:"5px"}}>
-                        {uploadingPdf?"Chargement...":"+ Ajouter PDF"}
-                        <input type="file" accept=".pdf" style={{display:"none"}} onChange={e=>{
-                          const file=e.target.files[0];
-                          if(file) setDocForm({...DOC_FORM_EMPTY, file, nom:file.name.replace(/\.pdf$/i,""), typeDoc:filterTypeDoc!=="tous"?filterTypeDoc:"calendrier"});
-                          e.target.value="";
-                        }}/>
-                      </label>
-                    )}
-                  </div>
-
-                  {/* Formulaire d'ajout */}
-                  {docForm && (
-                    <div style={{background:"#F8F6F2",border:"0.5px solid #d4c4a0",borderRadius:"6px",padding:"12px",marginBottom:"12px"}}>
-                      <div style={{fontSize:"11px",color:"#9a8870",marginBottom:"8px"}}>Fichier : <b style={{color:"#2C3E50"}}>{docForm.file?.name}</b></div>
-                      <div style={{display:"flex",gap:"6px",marginBottom:"10px",flexWrap:"wrap"}}>
-                        {Object.entries(TYPES_DOC).map(([k,t])=>(
-                          <button key={k} onClick={()=>setDocForm(f=>({...f,typeDoc:k}))}
-                            style={{padding:"6px 12px",borderRadius:"5px",cursor:"pointer",fontSize:"12px",
-                              border:`1px solid ${docForm.typeDoc===k?t.col:"#d4c4a0"}`,background:docForm.typeDoc===k?t.bg:"transparent",color:docForm.typeDoc===k?t.col:"#7a6840",fontWeight:docForm.typeDoc===k?500:400}}>
-                            {t.icon} {t.court}
-                          </button>
-                        ))}
-                      </div>
-                      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(200px,1fr))",gap:"10px"}}>
-                        <div>
-                          <div style={s.lbl}>Nom du document</div>
-                          <input style={s.inp} value={docForm.nom} onChange={e=>setDocForm(f=>({...f,nom:e.target.value}))}
-                            placeholder={docForm.typeDoc==="facture"?"ex : Facture n°1234":docForm.typeDoc==="certificat_bio"?"ex : Certificat Ecocert 2026":docForm.typeDoc==="fiche_technique"?"ex : Fiche technique Héliosoufre S":"ex : Calendrier Lorain 2026"}/>
-                        </div>
-                        <div>
-                          <div style={s.lbl}>Fournisseur{["facture","certificat_bio"].includes(docForm.typeDoc)?" *":""}</div>
-                          <input style={s.inp} list="fournisseurs-docs" value={docForm.fournisseur} onChange={e=>setDocForm(f=>({...f,fournisseur:e.target.value}))} placeholder="ex : Lorain, De Sangosse…"/>
-                          <datalist id="fournisseurs-docs">{fournisseursConnus.map(f=><option key={f} value={f}/>)}</datalist>
-                        </div>
-                        {docForm.typeDoc==="certificat_bio" && (
-                          <div>
-                            <div style={s.lbl}>Valide jusqu'au</div>
-                            <input type="date" style={s.inp} value={docForm.dateValidite} onChange={e=>setDocForm(f=>({...f,dateValidite:e.target.value}))}/>
-                          </div>
-                        )}
-                      </div>
-                      <div style={{display:"flex",gap:"8px",marginTop:"12px",justifyContent:"flex-end"}}>
-                        <button style={s.ghostSm} onClick={()=>setDocForm(null)}>Annuler</button>
-                        <button style={s.btnSm} onClick={validerDoc}>Enregistrer</button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Alerte fournisseurs sans certificat bio valide */}
-                  {sansCertif.length>0 && (
-                    <div style={{background:"#fbe8c8",border:"0.5px solid #e0b878",borderRadius:"6px",padding:"8px 12px",marginBottom:"12px",fontSize:"12px",color:"#7a5200"}}>
-                      ⚠️ Pas de certificat bio valide pour : <b>{sansCertif.join(", ")}</b>
-                    </div>
-                  )}
-
-                  {/* Filtre par type */}
-                  {docsOnglet.length>0 && (
-                    <div style={{display:"flex",gap:"6px",marginBottom:"10px",flexWrap:"wrap"}}>
-                      {[["tous",`Tous (${docsOnglet.length})`],...Object.entries(TYPES_DOC).map(([k,t])=>[k,`${t.icon} ${t.court} (${nbParType(k)})`])].map(([k,lbl])=>(
-                        <button key={k} onClick={()=>setFilterTypeDoc(k)}
-                          style={{padding:"3px 10px",borderRadius:"4px",cursor:"pointer",fontSize:"11px",border:`0.5px solid ${filterTypeDoc===k?"#2d6a00":"#d4c4a0"}`,background:filterTypeDoc===k?"#d4edc0":"transparent",color:filterTypeDoc===k?"#2d6a00":"#9a8870"}}>
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {docsAffiches.length===0&&(
-                    <div style={{fontSize:"12px",color:"#9a8870",fontStyle:"italic"}}>Aucun document pour cette campagne.</div>
-                  )}
-                  <div style={{display:"grid",gap:"8px"}}>
-                    {docsAffiches.map(pdf=>{
-                      const t = TYPES_DOC[pdf.typeDoc||"calendrier"]||TYPES_DOC.calendrier;
-                      const v = etatValidite(pdf);
-                      return (
-                      <div key={pdf.id} style={{display:"flex",alignItems:"center",gap:"12px",padding:"10px 12px",background:"#F0EDE8",borderRadius:"6px",border:"0.5px solid #d4c4a0",flexWrap:"wrap"}}>
-                        <div style={{width:"32px",height:"32px",background:t.bg,borderRadius:"4px",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:"16px"}}>
-                          {t.icon}
-                        </div>
-                        <div style={{flex:1,minWidth:"160px"}}>
-                          <div style={{fontWeight:500,color:"#1a1205",fontSize:"13px"}}>{pdf.nom}</div>
-                          <div style={{display:"flex",gap:"6px",alignItems:"center",flexWrap:"wrap",marginTop:"3px"}}>
-                            <span style={{background:t.bg,color:t.col,borderRadius:"3px",padding:"0 6px",fontSize:"10px",fontFamily:"monospace"}}>{t.court}</span>
-                            {pdf.fournisseur&&<span style={{fontSize:"11px",color:"#2C3E50"}}>{pdf.fournisseur}</span>}
-                            {v&&<span style={{background:v.bg,color:v.col,borderRadius:"3px",padding:"0 6px",fontSize:"10px"}}>{v.txt}</span>}
-                            <span style={{fontSize:"10px",color:"#9a8870"}}>ajouté le {fmt(pdf.dateUpload)}</span>
-                          </div>
-                        </div>
-                        <button style={s.btnSm} onClick={()=>openPdf(pdf)}>
-                          Ouvrir
-                        </button>
-                        {!closed&&(
-                          <div style={{display:"flex",gap:"4px"}}>
-                            <button style={s.ghostSm} onClick={()=>{
-                              const n=window.prompt("Nom du document :", pdf.nom);
-                              if(n===null) return;
-                              const f=window.prompt("Fournisseur :", pdf.fournisseur||"");
-                              if(f===null) return;
-                              let dv=pdf.dateValidite||"";
-                              if((pdf.typeDoc||"calendrier")==="certificat_bio"){
-                                const saisie=window.prompt("Valide jusqu'au (JJ/MM/AAAA) :", dv?fmt(dv):"");
-                                if(saisie===null) return;
-                                const m=saisie.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-                                if(saisie.trim()==="") dv="";
-                                else if(m) dv=`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`;
-                                else { alert("Date non reconnue, elle n'a pas été modifiée."); }
-                              }
-                              const updated={...pdf,nom:n.trim()||pdf.nom,fournisseur:f.trim(),dateValidite:dv};
-                              setPdfDocs(prev=>prev.map(p=>p.id===pdf.id?updated:p));
-                              fbSave("pdfDocs",pdf.id,updated);
-                            }}>Modifier</button>
-                            <button style={{...s.ghostSm,color:"#cc2222",borderColor:"#f0b4b4"}} onClick={()=>deletePdf(pdf)}>Sup.</button>
-                          </div>
-                        )}
-                      </div>
-                      );
-                    })}
-                  </div>
-                </div>
-                );
-              })()}
+              {/* Documents : regroupés dans l'onglet Justificatifs */}
+              {["traitements","biodynamie","amendements"].includes(vigneTab) && filterTraitAn && (
+                <LienJustificatifs cats={[vigneTab]} campagne={filterTraitAn} titre="Documents : calendriers, factures, certificats bio, fiches techniques"/>
+              )}
             </div>
           );
         })()}
@@ -6490,6 +6435,270 @@ export default function App() {
         })()}
 
         {/* -- DÉGUSTATIONS (vue globale) -- */}
+        {view==="justificatifs" && (()=>{
+          const auj = new Date().toISOString().slice(0,10);
+          const nrm = (x) => String(x||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/\s+/g," ").trim();
+          const q = nrm(justRecherche);
+          // Filtres successifs : domaine / catégorie, puis type, puis campagne / fournisseur / recherche
+          const passeAutres = (p) => (!justCamp || p._camp===justCamp) && (!justFourn || nrm(p.fournisseur)===nrm(justFourn))
+            && (!q || nrm(`${p.nom} ${p.fournisseur||""} ${p.produits||""} ${p._catLbl} ${JUSTIF_TYPES[p._type]?.lbl||""}`).includes(q));
+          const baseAutres = justifs.filter(passeAutres);
+          const passeDom = (p) => (!justDom || p._dom===justDom) && (!justCat || p._cat===justCat);
+          const baseType = baseAutres.filter(passeDom);
+          const liste = baseType.filter(p=>!justType || p._type===justType)
+            .sort((a,b)=>(b._date||"").localeCompare(a._date||"") || String(a.nom||"").localeCompare(String(b.nom||"")));
+          const campsDispo = [...new Set([String(new Date().getFullYear()), ...justifs.map(p=>p._camp).filter(Boolean)])].sort().reverse();
+          const fournDispo = [...new Set([...justifs.map(p=>(p.fournisseur||"").trim()), ...stockProduits.map(sp=>(sp.fournisseur||"").trim())].filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr"));
+          const chip = (actif, onClick, contenu, coul={c:"#7a5200",bg:"#f5e8cc"}, key) => (
+            <button key={key} type="button" onClick={onClick} style={{padding:"5px 12px",borderRadius:"14px",cursor:"pointer",fontSize:"12px",whiteSpace:"nowrap",
+              border:`1px solid ${actif?coul.c:"#d4c4a0"}`,background:actif?coul.bg:"transparent",color:actif?coul.c:"#6a5838",fontWeight:actif?600:400}}>{contenu}</button>
+          );
+          const th = (h,k) => <th key={k||h} style={{textAlign:"left",padding:"7px 9px",fontSize:"10px",letterSpacing:"0.05em",textTransform:"uppercase",color:"#8a7248",fontWeight:600,whiteSpace:"nowrap"}}>{h}</th>;
+          // ---- À vérifier (audit bio) ----
+          const Y = justVerifCamp || String(new Date().getFullYear());
+          const certifsDe = (f) => justifs.filter(p=>p._type==="certificat_bio" && nrm(p.fournisseur)===nrm(f)).sort((a,b)=>String(b.dateValidite||"").localeCompare(String(a.dateValidite||"")));
+          const etatFourn = (f) => { const cs = certifsDe(f); if(!cs.length) return {k:"aucun", txt:"Aucun certificat bio", c:"#b03a2e", bg:"#fbe9e7"};
+            const e = etatCertifJustif(cs[0]); return e || {k:"ok", txt:"Certificat sans date de validité", c:"#7a6840", bg:"#f0ede8"}; };
+          const prodsUtilises = produitsUtilisesCampagne(Y);
+          const lignesVerif = prodsUtilises.map(pr=>{
+            const docs = justifs.filter(p=>pr.cle.length>=3 && nrm(`${p.produits||""} ${p.nom||""}`).includes(pr.cle));
+            const sp = stockProduits.find(x=>nrm(x.nom)===pr.cle);
+            const fourn = (sp?.fournisseur||"").trim() || (docs.find(d=>(d.fournisseur||"").trim())?.fournisseur||"").trim();
+            const facture = docs.some(d=>d._type==="facture") || (!!fourn && justifs.some(d=>d._type==="facture" && nrm(d.fournisseur)===nrm(fourn) && d._camp===Y));
+            const fiche = docs.some(d=>d._type==="fiche_technique");
+            const certif = fourn ? etatFourn(fourn) : null;
+            const ok = facture && fiche && certif && ["ok","valide"].includes(certif.k);
+            return {...pr, fourn, facture, fiche, certif, ok};
+          });
+          const fournStock = [...new Set([...stockProduits.map(sp=>(sp.fournisseur||"").trim()), ...lignesVerif.map(l=>l.fourn)].filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr"));
+          const certifsAProbleme = fournStock.map(f=>({f, e:etatFourn(f)})).filter(x=>!["ok","valide"].includes(x.e.k));
+          const nbProdsAProbleme = lignesVerif.filter(l=>!l.ok).length;
+          const nbVerif = certifsAProbleme.length + nbProdsAProbleme;
+          const ico = (v) => v ? <span style={{color:"#1a7a40",fontWeight:700}}>✓</span> : <span style={{color:"#b03a2e",fontWeight:700}}>✗</span>;
+          const badgeValidite = (p) => { const e = etatCertifJustif(p); if(!e) return null; return <span style={{fontSize:"10px",background:e.bg,color:e.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{e.txt}</span>; };
+          const ouvrirForm = (p) => setJustForm(p ? {mode:"modif", id:p.id, _src:p._src, nom:p.nom||"", typeDoc:p._type, categorie:p._cat, campagne:p._camp||String(new Date().getFullYear()),
+              fournisseur:p.fournisseur||"", produits:p.produits||"", dateFacture:p.dateFacture||"", dateValidite:p.dateValidite||""}
+            : {mode:"ajout", file:null, nom:"", typeDoc:justType||"facture", categorie:justCat||(justDom?JUSTIF_CATS.find(c=>c.dom===justDom)?.cat:"")||"traitements",
+              campagne:justCamp||String(new Date().getFullYear()), fournisseur:justFourn||"", produits:"", dateFacture:"", dateValidite:""});
+          return (
+            <div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",flexWrap:"wrap",gap:"10px",marginBottom:"14px"}}>
+                <div>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"20px",color:"#2C3E50"}}>📎 Justificatifs</div>
+                  <div style={{fontSize:"12px",color:"#7a6840"}}>{justifs.length} document(s) · factures, certificats bio, fiches techniques, calendriers, documents officiels et bulletins du labo</div>
+                </div>
+                <div style={{display:"flex",gap:"8px",flexWrap:"wrap"}}>
+                  <button type="button" style={{...s.ghost,opacity:liste.length&&!justZip?1:0.5}} disabled={!liste.length||justZip} onClick={()=>telechargerZipJustifs(liste)}>{justZip?"Préparation…":`⬇ Télécharger la sélection (${liste.length})`}</button>
+                  <button type="button" style={s.btn} onClick={()=>ouvrirForm(null)}>+ Ajouter un justificatif</button>
+                </div>
+              </div>
+
+              {/* À vérifier pour l'audit bio */}
+              <div style={{...s.card,marginBottom:"14px",borderLeft:`3px solid ${nbVerif?"#c47800":"#1a7a40"}`}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:"10px",flexWrap:"wrap",cursor:"pointer"}} onClick={()=>setJustVerifOuvert(v=>!v)}>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50"}}>
+                    <span style={{display:"inline-block",width:"14px",fontSize:"11px",transform:justVerifOuvert?"none":"rotate(-90deg)",transition:"transform 0.15s"}}>▾</span>
+                    {nbVerif ? `⚠ À vérifier pour l'audit bio — ${nbVerif} point(s)` : "✓ Justificatifs complets pour l'audit bio"}
+                  </div>
+                  <div style={{display:"flex",gap:"8px",alignItems:"center"}} onClick={e=>e.stopPropagation()}>
+                    <span style={{fontSize:"11px",color:"#7a6840"}}>Produits utilisés en</span>
+                    <select style={{...s.sel,width:"auto",padding:"4px 8px"}} value={Y} onChange={e=>setJustVerifCamp(e.target.value)}>
+                      {[...new Set([Y, ...campsDispo])].sort().reverse().map(c=><option key={c} value={c}>{c}</option>)}
+                    </select>
+                    <label style={{fontSize:"11px",color:"#7a6840",display:"flex",alignItems:"center",gap:"4px",cursor:"pointer"}}><input type="checkbox" checked={justVerifTout} onChange={e=>setJustVerifTout(e.target.checked)}/> tout afficher</label>
+                  </div>
+                </div>
+                {justVerifOuvert&&(
+                  <div style={{marginTop:"10px"}}>
+                    <div style={{fontSize:"11px",fontWeight:600,color:"#7a5200",margin:"4px 0"}}>Certificats bio des fournisseurs</div>
+                    {(justVerifTout ? fournStock.map(f=>({f, e:etatFourn(f)})) : certifsAProbleme).length===0
+                      ? <div style={{fontSize:"12px",color:"#1a7a40"}}>Tous les fournisseurs ont un certificat bio valide.</div>
+                      : <div style={{display:"flex",gap:"6px",flexWrap:"wrap"}}>
+                          {(justVerifTout ? fournStock.map(f=>({f, e:etatFourn(f)})) : certifsAProbleme).map(({f,e})=>(
+                            <button key={f} type="button" onClick={()=>{ setJustFourn(f); setJustDom(""); setJustCat(""); setJustType(""); setJustVue("fournisseurs"); }} title="Voir les documents de ce fournisseur"
+                              style={{display:"inline-flex",flexDirection:"column",alignItems:"flex-start",gap:"2px",background:e.bg,color:e.c,border:"none",borderRadius:"6px",padding:"5px 10px",cursor:"pointer",textAlign:"left"}}>
+                              <span style={{fontSize:"12px",fontWeight:600}}>{f}</span><span style={{fontSize:"10px"}}>{e.txt}</span>
+                            </button>
+                          ))}
+                        </div>}
+                    <div style={{fontSize:"11px",fontWeight:600,color:"#7a5200",margin:"12px 0 4px"}}>Produits utilisés en {Y} ({prodsUtilises.length}) : facture, fiche technique et certificat du fournisseur</div>
+                    {prodsUtilises.length===0 ? <div style={{fontSize:"12px",color:"#9a8870"}}>Aucun produit saisi pour {Y} (traitements, biodynamie, amendements, vendanges, mouvements, tirages).</div>
+                    : (justVerifTout ? lignesVerif : lignesVerif.filter(l=>!l.ok)).length===0 ? <div style={{fontSize:"12px",color:"#1a7a40"}}>Tous les produits utilisés ont leurs justificatifs.</div>
+                    : <div style={{maxHeight:"300px",overflow:"auto",border:"0.5px solid #e0d4bc",borderRadius:"6px"}}>
+                        <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                          <thead style={{position:"sticky",top:0,background:"#F0EDE8"}}><tr>{["Produit","Utilisé dans","Fournisseur","Facture","Fiche technique","Certificat bio"].map(h=>th(h))}</tr></thead>
+                          <tbody>
+                            {(justVerifTout ? lignesVerif : lignesVerif.filter(l=>!l.ok)).map(l=>(
+                              <tr key={l.cle} style={{borderTop:"0.5px solid #eee4d0",cursor:"pointer"}} title="Voir les documents qui citent ce produit" onClick={()=>{ setJustRecherche(l.nom); setJustDom(""); setJustCat(""); setJustType(""); setJustFourn(""); setJustCamp(""); setJustVue("liste"); }}>
+                                <td style={{padding:"5px 9px",fontWeight:600,color:"#2C3E50"}}>{l.nom}</td>
+                                <td style={{padding:"5px 9px",fontSize:"11px",color:"#7a6840"}}>{l.usages.join(", ")}</td>
+                                <td style={{padding:"5px 9px",fontSize:"11px"}}>{l.fourn||<span style={{color:"#c47800"}}>non renseigné</span>}</td>
+                                <td style={{padding:"5px 9px",textAlign:"center"}}>{ico(l.facture)}</td>
+                                <td style={{padding:"5px 9px",textAlign:"center"}}>{ico(l.fiche)}</td>
+                                <td style={{padding:"5px 9px"}}>{l.certif ? <span style={{fontSize:"10px",background:l.certif.bg,color:l.certif.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{l.certif.txt}</span> : <span style={{fontSize:"10px",color:"#c47800"}}>fournisseur inconnu</span>}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>}
+                    <div style={{fontSize:"10px",color:"#9a8870",marginTop:"6px",lineHeight:1.5}}>Un document est rattaché à un produit quand le nom du produit figure dans son champ « Produits » ou dans son nom. Une facture du fournisseur datée de la campagne compte aussi. Cliquez sur une ligne pour voir les documents correspondants.</div>
+                  </div>
+                )}
+              </div>
+
+              {/* Compteurs / filtres par domaine */}
+              <div style={{display:"flex",gap:"8px",flexWrap:"wrap",marginBottom:"8px"}}>
+                {[["",{lbl:"Tous",ic:"📎",c:"#2C3E50",bg:"#F0EDE8"}], ...Object.entries(JUSTIF_DOMAINES)].map(([k,d])=>{
+                  const n = baseAutres.filter(p=>!k || p._dom===k).length; if(k && !n) return null;
+                  const actif = justDom===k;
+                  return (
+                    <button key={k||"tous"} type="button" onClick={()=>{ setJustDom(k); setJustCat(""); }}
+                      style={{border:`1.5px solid ${actif?d.c:"transparent"}`,background:d.bg,color:d.c,borderRadius:"8px",padding:"6px 14px",cursor:"pointer",textAlign:"left",minWidth:"96px"}}>
+                      <div style={{fontSize:"20px",fontWeight:700,fontFamily:"monospace",lineHeight:1.1}}>{n}</div>
+                      <div style={{fontSize:"11px",whiteSpace:"nowrap"}}>{d.ic} {d.lbl}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              {justDom&&(
+                <div style={{display:"flex",gap:"6px",flexWrap:"wrap",marginBottom:"8px"}}>
+                  {chip(!justCat, ()=>setJustCat(""), `Tout ${JUSTIF_DOMAINES[justDom]?.lbl||""}`, JUSTIF_DOMAINES[justDom], "tout")}
+                  {JUSTIF_CATS.filter(c=>c.dom===justDom).map(c=>{ const n=baseAutres.filter(p=>p._cat===c.cat).length; return n||justCat===c.cat ? chip(justCat===c.cat, ()=>setJustCat(c.cat), `${c.lbl} (${n})`, JUSTIF_DOMAINES[justDom], c.cat) : null; })}
+                </div>
+              )}
+              <div style={{display:"flex",gap:"6px",flexWrap:"wrap",marginBottom:"10px"}}>
+                {chip(!justType, ()=>setJustType(""), `Tous les types (${baseType.length})`, undefined, "tt")}
+                {Object.entries(JUSTIF_TYPES).map(([k,t])=>{ const n=baseType.filter(p=>p._type===k).length; return n||justType===k ? chip(justType===k, ()=>setJustType(k), `${t.ic} ${t.lbl} (${n})`, undefined, k) : null; })}
+              </div>
+              <div style={{display:"flex",gap:"10px",flexWrap:"wrap",alignItems:"center",marginBottom:"12px",padding:"10px 14px",background:"#F8F6F2",border:"1px solid #cfc0a0",borderRadius:"8px"}}>
+                <input style={{...s.inp,width:"240px",padding:"6px 10px"}} placeholder="Rechercher : produit, fournisseur, nom…" value={justRecherche} onChange={e=>setJustRecherche(e.target.value)}/>
+                <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={justCamp} onChange={e=>setJustCamp(e.target.value)}>
+                  <option value="">Toutes les campagnes</option>
+                  {campsDispo.map(c=><option key={c} value={c}>Campagne {c}</option>)}
+                </select>
+                <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={justFourn} onChange={e=>setJustFourn(e.target.value)}>
+                  <option value="">Tous les fournisseurs</option>
+                  {fournDispo.map(f=><option key={f} value={f}>{f}</option>)}
+                </select>
+                {(justRecherche||justCamp||justFourn||justDom||justType)&&<button type="button" style={s.ghostSm} onClick={()=>{setJustRecherche("");setJustCamp("");setJustFourn("");setJustDom("");setJustCat("");setJustType("");}}>Effacer les filtres</button>}
+                <div style={{marginLeft:"auto",display:"flex",border:"1px solid #c8b894",borderRadius:"6px",overflow:"hidden"}}>
+                  {[["liste","Liste"],["fournisseurs","Par fournisseur"]].map(([k,l])=>(
+                    <button key={k} type="button" onClick={()=>setJustVue(k)} style={{border:"none",padding:"6px 12px",fontSize:"12px",cursor:"pointer",background:justVue===k?"#8B7355":"transparent",color:justVue===k?"#fff":"#5a4a30"}}>{l}</button>
+                  ))}
+                </div>
+              </div>
+
+              {justVue==="liste" ? (
+                <div style={{...s.card,padding:0,overflow:"auto"}}>
+                  <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                    <thead style={{background:"#F0EDE8"}}><tr>{["Date","Type","Classement","Document","Fournisseur","Campagne","Validité",""].map((h,i)=>th(h,"h"+i))}</tr></thead>
+                    <tbody>
+                      {liste.map(p=>{ const d=JUSTIF_DOMAINES[p._dom]||JUSTIF_DOMAINES.autre; const t=JUSTIF_TYPES[p._type]||JUSTIF_TYPES.autre; return (
+                        <tr key={p._src+p.id} style={{borderTop:"0.5px solid #eee4d0",verticalAlign:"top"}}>
+                          <td style={{padding:"7px 9px",whiteSpace:"nowrap",color:"#6a5838"}}>{p._date?fmt(p._date):"-"}</td>
+                          <td style={{padding:"7px 9px",whiteSpace:"nowrap"}}>{t.ic} {t.lbl}</td>
+                          <td style={{padding:"7px 9px",whiteSpace:"nowrap"}}><span style={{fontSize:"10px",background:d.bg,color:d.c,borderRadius:"8px",padding:"1px 7px"}}>{d.ic} {d.lbl}</span><div style={{fontSize:"10px",color:"#9a8870",marginTop:"2px"}}>{p._catLbl}</div></td>
+                          <td style={{padding:"7px 9px",maxWidth:"300px"}}><div style={{fontWeight:500,color:"#1a1205",wordBreak:"break-word"}}>{p.nom||"(sans nom)"}</div>{p.produits&&<div style={{fontSize:"10px",color:"#7a6840"}}>Produits : {p.produits}</div>}</td>
+                          <td style={{padding:"7px 9px"}}>{p.fournisseur||<span style={{color:"#c8baa0"}}>-</span>}</td>
+                          <td style={{padding:"7px 9px",fontFamily:"monospace"}}>{p._camp||"-"}</td>
+                          <td style={{padding:"7px 9px"}}>{badgeValidite(p)}</td>
+                          <td style={{padding:"7px 9px",whiteSpace:"nowrap"}}>
+                            <button type="button" style={{...s.btnSm,fontSize:"10px",padding:"4px 8px"}} onClick={()=>p._src==="pdfFactures"?openPdfFacture(p):openPdf(p)}>Ouvrir</button>
+                            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",marginLeft:"4px"}} onClick={()=>ouvrirForm(p)}>Modifier</button>
+                            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",marginLeft:"4px",color:"#cc2222",borderColor:"#f0b4b4"}} onClick={()=>p._src==="pdfFactures"?deleteFacture(p.id):deletePdf(p)}>Sup.</button>
+                          </td>
+                        </tr>
+                      ); })}
+                      {liste.length===0&&<tr><td colSpan={8} style={{padding:"24px",textAlign:"center",color:"#9a8870"}}>Aucun document avec ces critères.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(300px,1fr))",gap:"12px"}}>
+                  {[...new Set([...liste.map(p=>(p.fournisseur||"").trim()||"(fournisseur non renseigné)"), ...(!justType&&!justDom&&!q&&!justCamp?fournStock.filter(f=>!justFourn||nrm(f)===nrm(justFourn)):[])])].sort((a,b)=>a.localeCompare(b,"fr")).map(f=>{
+                    const docs = liste.filter(p=>((p.fournisseur||"").trim()||"(fournisseur non renseigné)")===f);
+                    const e = f.startsWith("(") ? null : etatFourn(f);
+                    return (
+                      <div key={f} style={{...s.card,borderLeft:`3px solid ${e?e.c:"#d4c4a0"}`}}>
+                        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:"8px",marginBottom:"6px"}}>
+                          <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50"}}>{f}</div>
+                          {e&&<span style={{fontSize:"10px",background:e.bg,color:e.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{e.txt}</span>}
+                        </div>
+                        <div style={{fontSize:"11px",color:"#7a6840",marginBottom:"6px"}}>{Object.entries(JUSTIF_TYPES).map(([k,t])=>{ const n=docs.filter(p=>p._type===k).length; return n?`${t.ic} ${n} ${t.lbl.toLowerCase()}`:null; }).filter(Boolean).join(" · ")||"Aucun document"}</div>
+                        {docs.slice(0,8).map(p=>(
+                          <div key={p._src+p.id} style={{display:"flex",alignItems:"center",gap:"6px",padding:"4px 0",borderTop:"0.5px solid #eee4d0",fontSize:"11px"}}>
+                            <span>{JUSTIF_TYPES[p._type]?.ic}</span>
+                            <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={p.nom}>{p.nom}</span>
+                            <span style={{color:"#9a8870",whiteSpace:"nowrap"}}>{p._date?fmt(p._date):""}</span>
+                            <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 6px"}} onClick={()=>p._src==="pdfFactures"?openPdfFacture(p):openPdf(p)}>Ouvrir</button>
+                          </div>
+                        ))}
+                        {docs.length>8&&<button type="button" style={{...s.ghostSm,fontSize:"10px",marginTop:"4px"}} onClick={()=>{ setJustFourn(f); setJustVue("liste"); }}>Voir les {docs.length} documents</button>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Formulaire d'ajout / de modification */}
+              {justForm&&(()=>{
+                const f = justForm; const maj = (ch) => setJustForm(x=>({...x,...ch}));
+                const catInfo = JUSTIF_CATS.find(c=>c.cat===f.categorie);
+                const officiel = catInfo?.dom==="officiel";
+                const typesPossibles = officiel ? ["officiel"] : f.categorie==="analyses_labo" ? ["bulletin_analyse"] : Object.keys(JUSTIF_TYPES).filter(k=>!["officiel","bulletin_analyse"].includes(k));
+                const typeEff = typesPossibles.includes(f.typeDoc) ? f.typeDoc : typesPossibles[0];
+                const valider = () => {
+                  if(f.mode==="ajout" && !f.file) return alert("Choisissez un fichier PDF.");
+                  if(["facture","certificat_bio"].includes(typeEff) && !f.fournisseur.trim()) return alert("Indiquez le fournisseur.");
+                  if(f.mode==="ajout"){
+                    uploadPdf(f.file, f.campagne, f.nom.trim()||f.file.name.replace(/\.pdf$/i,""), f.categorie,
+                      {typeDoc: officiel ? f.categorie : typeEff, fournisseur:f.fournisseur, dateValidite: typeEff==="certificat_bio"?f.dateValidite:"",
+                       dateFacture: typeEff==="facture"?(f.dateFacture||""):(f.dateFacture||undefined), produits:(f.produits||"").trim()});
+                  } else enregistrerModifJustif({...f, typeDoc: officiel ? f.categorie : typeEff});
+                  setJustForm(null);
+                };
+                return (
+                  <div style={{position:"fixed",inset:0,background:"rgba(30,20,5,0.45)",zIndex:1000,display:"flex",alignItems:"flex-start",justifyContent:"center",padding:"40px 14px",overflow:"auto"}} onClick={()=>setJustForm(null)}>
+                    <div style={{...s.card,maxWidth:"640px",width:"100%"}} onClick={e=>e.stopPropagation()}>
+                      <div style={{fontFamily:"Georgia,serif",fontSize:"18px",color:"#2C3E50",marginBottom:"12px"}}>{f.mode==="ajout"?"Ajouter un justificatif":"Modifier le classement"}</div>
+                      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"10px"}}>
+                        {f.mode==="ajout"&&<div style={{gridColumn:"1 / -1"}}><label style={s.lbl}>Fichier PDF (max ~700 Ko)</label>
+                          <input type="file" accept=".pdf,application/pdf" style={s.inp} onChange={e=>{ const fi=e.target.files?.[0]||null; maj({file:fi, nom: f.nom || (fi?fi.name.replace(/\.pdf$/i,""):"")}); }}/></div>}
+                        <div style={{gridColumn:"1 / -1"}}><label style={s.lbl}>Nom du document</label><input style={s.inp} value={f.nom} onChange={e=>maj({nom:e.target.value})}/></div>
+                        <div><label style={s.lbl}>Classement</label>
+                          <select style={s.sel} value={f.categorie} onChange={e=>maj({categorie:e.target.value})}>
+                            {Object.entries(JUSTIF_DOMAINES).map(([dk,d])=>(
+                              <optgroup key={dk} label={d.lbl}>{JUSTIF_CATS.filter(c=>c.dom===dk).map(c=><option key={c.cat} value={c.cat}>{c.lbl}</option>)}</optgroup>
+                            ))}
+                          </select></div>
+                        <div><label style={s.lbl}>Type</label>
+                          <select style={s.sel} value={typeEff} onChange={e=>maj({typeDoc:e.target.value})} disabled={typesPossibles.length===1}>
+                            {typesPossibles.map(k=><option key={k} value={k}>{JUSTIF_TYPES[k].ic} {JUSTIF_TYPES[k].lbl}</option>)}
+                          </select></div>
+                        <div><label style={s.lbl}>Campagne</label>
+                          <input style={s.inp} type="number" min="2000" max="2100" value={f.campagne} onChange={e=>maj({campagne:e.target.value})}/></div>
+                        <div><label style={s.lbl}>Fournisseur{["facture","certificat_bio"].includes(typeEff)?" *":""}</label>
+                          <input style={s.inp} list="justif-fourn" value={f.fournisseur} onChange={e=>maj({fournisseur:e.target.value})}/>
+                          <datalist id="justif-fourn">{fournDispo.map(x=><option key={x} value={x}/>)}</datalist></div>
+                        {typeEff==="facture"&&<div><label style={s.lbl}>Date de la facture</label><input type="date" style={s.inp} value={f.dateFacture} onChange={e=>maj({dateFacture:e.target.value})}/></div>}
+                        {typeEff==="certificat_bio"&&<div><label style={s.lbl}>Valide jusqu'au</label><input type="date" style={s.inp} value={f.dateValidite} onChange={e=>maj({dateValidite:e.target.value})}/></div>}
+                        {!officiel&&f.categorie!=="analyses_labo"&&<div style={{gridColumn:"1 / -1"}}><label style={s.lbl}>Produits concernés (séparés par des virgules)</label>
+                          <input style={s.inp} list="justif-prods" value={f.produits} placeholder="ex. Héliocuivre, Bouillie bordelaise" onChange={e=>maj({produits:e.target.value})}/>
+                          <datalist id="justif-prods">{stockProduits.map(sp=><option key={sp.id} value={sp.nom}/>)}</datalist></div>}
+                      </div>
+                      {f.categorie==="analyses_labo"&&f.mode==="ajout"&&<div style={{fontSize:"11px",color:"#7a6840",marginTop:"8px"}}>Pour enregistrer aussi les valeurs d'analyses, importez plutôt le bulletin depuis l'onglet Analyses.</div>}
+                      <div style={{display:"flex",justifyContent:"flex-end",gap:"8px",marginTop:"14px"}}>
+                        <button type="button" style={s.ghost} onClick={()=>setJustForm(null)}>Annuler</button>
+                        <button type="button" style={{...s.btn,opacity:uploadingPdf?0.6:1}} disabled={uploadingPdf} onClick={valider}>{f.mode==="ajout"?(uploadingPdf?"Envoi…":"Ajouter"):"Enregistrer"}</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          );
+        })()}
+
         {view==="analyses" && (()=>{
           const campEnCours = vendangeEnCours();
           const annees = [...new Set([campEnCours, ...analyses.map(a=>campagneAnneeDe(a.date)).filter(Boolean)])].sort((a,b)=>b-a);
@@ -7726,18 +7935,7 @@ export default function App() {
                         <div key={cfg.cat} style={{borderTop:"0.5px solid #d4c4a0",marginTop:"10px",paddingTop:"10px",minWidth:0}}>
                           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:docsCat.length?"8px":0,gap:"8px",flexWrap:"wrap"}}>
                             <span style={{fontSize:"10px",letterSpacing:"0.08em",textTransform:"uppercase",color:"#9a8870",fontFamily:"monospace"}}>{cfg.titre}</span>
-                            <label style={{...s.ghostSm,fontSize:"10px",cursor:"pointer"}}>
-                              {uploadingPdf?"Chargement...":(docsCat.length?cfg.btnAjout:"+ Joindre (PDF)")}
-                              <input type="file" accept=".pdf" style={{display:"none"}} onChange={e=>{
-                                const file=e.target.files[0];
-                                if(file){
-                                  const nomDefaut = docsCat.length ? cfg.nomSuivant : cfg.nomDefaut;
-                                  const nom=window.prompt("Nom du document", nomDefaut);
-                                  if(nom!==null) uploadPdf(file, annee, nom.trim()||nomDefaut, cfg.cat, {typeDoc:cfg.cat});
-                                }
-                                e.target.value="";
-                              }}/>
-                            </label>
+                            <button type="button" style={{...s.ghostSm,fontSize:"10px"}} onClick={()=>ouvrirJustificatifs({cats:[cfg.cat], campagne:annee})}>📎 Gérer dans Justificatifs</button>
                           </div>
                           {docsCat.length===0
                             ? <div style={{fontSize:"11px",color:"#c47800",fontStyle:"italic",marginTop:"4px"}}>Aucun document joint pour {annee}.</div>
@@ -7751,11 +7949,6 @@ export default function App() {
                                     </div>
                                     <div style={{display:"flex",gap:"4px",marginLeft:"auto",flexShrink:0}}>
                                       <button style={{...s.btnSm,fontSize:"10px",padding:"4px 8px"}} onClick={()=>openPdf(pdf)}>Ouvrir</button>
-                                      <button style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px"}} onClick={()=>{
-                                        const n=window.prompt("Nouveau nom :", pdf.nom);
-                                        if(n&&n.trim()){ const updated={...pdf,nom:n.trim()}; setPdfDocs(prev=>prev.map(p=>p.id===pdf.id?updated:p)); fbSave("pdfDocs",pdf.id,updated); }
-                                      }}>Renommer</button>
-                                      <button style={{...s.ghostSm,fontSize:"10px",padding:"4px 8px",color:"#cc2222",borderColor:"#f0b4b4"}} onClick={()=>deletePdf(pdf)}>Sup.</button>
                                     </div>
                                   </div>
                                 ))}
