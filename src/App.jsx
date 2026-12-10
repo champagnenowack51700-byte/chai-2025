@@ -4814,7 +4814,7 @@ export default function App() {
                   resteRI.length ? `${resteRI.length} fût(s) classé(s) RI contenant plus que leur volume RI (le surplus n'est pas compté) : ${resteRI.map(t=>`${t.id} (+${((num(t.contenuActuel)-num(t.volumeRI))/100).toFixed(2)} HL)`).join(", ")}` : "",
                 ].filter(Boolean).join(" — ");
                 return [
-                  {lbl:"Volume Champagne",val:totalVinHL.toFixed(2)+" HL",sub:<>{detailChamp}<br/>cap. {(totalCap/100).toFixed(0)} HL{alerte&&<span title={alerte} style={{display:"block",color:"#c47800",marginTop:"3px",cursor:"help"}}>⚠ {malNommes.length+sansAppellation.length+resteRI.length} fût(s) à vérifier (survoler)</span>}</>,rep:split(volChamp,champ)},
+                  {lbl:"Volume Champagne",val:totalVinHL.toFixed(2)+" HL",sub:`cap. ${(totalCap/100).toFixed(0)} HL`,rep:split(volChamp,champ)},
                   {lbl:"Volume tirable",val:totalTirable.toFixed(2)+" HL",sub:"~"+Math.floor(totalTirable*100/0.75).toLocaleString("fr-FR")+" btl 75cl",col:"#1a7a40",rep:split(tirable,champ)},
                   ...(hl(futsCoteaux)>0?[{lbl:"Coteaux Champenois",rep:split(hl,futsCoteaux),val:hl(futsCoteaux).toFixed(2)+" HL",sub:"",col:"#8B0000"}]:[]),
                   ...(totalRatafiaHL>0?[{lbl:"Ratafia",val:totalRatafiaHL.toFixed(2)+" HL",sub:`≈ ${hlapRatafia.toFixed(2)} HL d'alcool pur (à ${degreRatafia}°)`,col:"#5c2a08",ratafia:true,rep:split(hl,futsRatafia)}]:[]),
