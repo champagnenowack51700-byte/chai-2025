@@ -1204,6 +1204,7 @@ export default function App() {
   const [anaAlertesSeul,   setAnaAlertesSeul]   = useState(false);
   const [anaPleins,        setAnaPleins]        = useState(false);
   const [anaRecherche,     setAnaRecherche]     = useState("");
+  const [anaDate,          setAnaDate]          = useState("");   // date d'analyse choisie ("" = toutes)
   const [anaTri,           setAnaTri]           = useState("fut");
   const [importAna,        setImportAna]        = useState(null);
   const [importAnaEnCours, setImportAnaEnCours] = useState(false);
@@ -6872,9 +6873,12 @@ export default function App() {
           const listeS = listeC.filter(S.estConcerne);
           const parFut = {};
           listeS.forEach(a=>{ (parFut[a.futId] ||= []).push(a); });
-          const dates = [...new Set(listeS.map(a=>String(a.date).slice(0,10)))].sort();
-          const lignes = Object.entries(parFut).map(([futId, as])=>{
-            const der = as[as.length-1];
+          // Date d'analyse choisie : on ne garde que les fûts analysés ce jour-là, avec les valeurs de ce jour
+          const datesCamp = [...new Set(listeC.map(a=>String(a.date).slice(0,10)))].sort().reverse();
+          const dateSel = datesCamp.includes(anaDate) ? anaDate : "";
+          const dates = dateSel ? [dateSel] : [...new Set(listeS.map(a=>String(a.date).slice(0,10)))].sort();
+          const lignes = Object.entries(parFut).filter(([futId, as])=>!dateSel || as.some(a=>String(a.date).slice(0,10)===dateSel)).map(([futId, as])=>{
+            const der = dateSel ? as.filter(a=>String(a.date).slice(0,10)===dateSel).pop() : as[as.length-1];
             const st = avecClasses ? S.classe(der) : null;
             const t = tonneaux.find(x=>x.id===futId);
             const c = campagneAnalyse(der);
@@ -6900,6 +6904,7 @@ export default function App() {
           const futsVisibles = new Set(visibles.map(l=>l.futId));
           // Liste complète / export : mêmes filtres de recherche, sans tenir compte du type de suivi
           const filtreListe = (a) => { const t=tonneaux.find(x=>x.id===a.futId); if(anaPleins && (!t || futEstVide(t))) return false;
+            if(dateSel && String(a.date).slice(0,10)!==dateSel) return false;
             return !q || `${a.futId} ${nomContenantAna(a.futId)} ${a.designation||""} ${a.refVin||""} ${campagneAnalyse(a)?.nom||""}`.toLowerCase().includes(q); };
           // Autres valeurs de la dernière analyse (colonnes adaptées à ce que le labo a mesuré)
           const exclus = mode==="so2" ? ["so2l","so2t"] : [S.k];
@@ -6932,7 +6937,7 @@ export default function App() {
                   <div style={{fontSize:"12px",color:"#7a6840"}}>Campagne {camp} : {listeC.length} analyse(s) · {new Set(listeC.map(a=>a.futId)).size} fût(s) / cuve(s) analysé(s) · {bulletins.length} bulletin(s)</div>
                 </div>
                 <div style={{display:"flex",gap:"8px",flexWrap:"wrap",alignItems:"center",justifyContent:"flex-end"}}>
-                  <select style={{...s.sel,width:"auto"}} value={camp} onChange={e=>{ setAnaCamp(parseInt(e.target.value)); setAnaFiltreStatut(""); }}>
+                  <select style={{...s.sel,width:"auto"}} value={camp} onChange={e=>{ setAnaCamp(parseInt(e.target.value)); setAnaFiltreStatut(""); setAnaDate(""); }}>
                     {annees.map(a=><option key={a} value={a}>Campagne {a}{a===campEnCours?" (en cours)":""}</option>)}
                   </select>
                   <label style={{...s.btn,display:"inline-flex",alignItems:"center",gap:"6px",opacity:importAnaEnCours?0.6:1,cursor:importAnaEnCours?"wait":"pointer"}}>
@@ -7138,6 +7143,10 @@ export default function App() {
                       <button key={k} type="button" onClick={()=>setAnaOnglet(k)} style={{border:"none",padding:"6px 12px",fontSize:"12px",cursor:"pointer",background:anaOnglet===k?"#8B7355":"transparent",color:anaOnglet===k?"#fff":"#5a4a30"}}>{l}</button>
                     ))}
                   </div>
+                  <select style={{...s.sel,width:"auto",padding:"6px 10px",...(dateSel?{borderColor:"#b8860b",background:"#fbf3df",fontWeight:600}:{})}} value={dateSel} onChange={e=>setAnaDate(e.target.value)} title="Afficher les analyses d'une date">
+                    <option value="">Toutes les dates d'analyse</option>
+                    {datesCamp.map(d=>{ const n=listeC.filter(a=>String(a.date).slice(0,10)===d); const bl=[...new Set(n.map(a=>a.type).filter(Boolean))].join(", "); return <option key={d} value={d}>{fmt(d)} — {n.length} analyse(s){bl?` · ${bl}`:""}</option>; })}
+                  </select>
                   <input style={{...s.inp,width:"220px",padding:"6px 10px"}} placeholder="Rechercher un fût, un vin…" value={anaRecherche} onChange={e=>setAnaRecherche(e.target.value)}/>
                   <select style={{...s.sel,width:"auto",padding:"6px 10px"}} value={tri} onChange={e=>setAnaTri(e.target.value)}>
                     <option value="fut">Trier par n° de fût</option>
