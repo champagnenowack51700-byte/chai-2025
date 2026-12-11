@@ -20,12 +20,27 @@ try {
 } catch(e) {}
 const db = getFirestore(firebaseApp);  // uses (default) database
 
+// Protection : tant que la base n'a pas été lue correctement, aucune écriture n'est envoyée.
+// (Si la lecture échoue — quota dépassé, pas de réseau… — l'appli affiche des données incomplètes ou d'exemple :
+//  les enregistrer écraserait les vraies données.)
+let FB_LECTURE_OK = false;
+let FB_DERNIERE_ERREUR = "";
+let FB_ALERTE_AFFICHEE = false;
+const fbBloque = () => {
+  if(FB_LECTURE_OK) return false;
+  if(!FB_ALERTE_AFFICHEE){
+    FB_ALERTE_AFFICHEE = true; setTimeout(()=>{ FB_ALERTE_AFFICHEE = false; }, 20000);
+    alert("Enregistrement bloqué : la base de données n'a pas pu être lue (" + (FB_DERNIERE_ERREUR||"connexion") + ").\n\nLes données affichées peuvent être incomplètes : rien n'est enregistré pour ne pas écraser vos vraies données. Rechargez la page plus tard.");
+  }
+  return true;
+};
 // Helper: save a document
 const fbSave = (col, id, data) => {
+  if(fbBloque()) return Promise.reject(new Error("Base non lue : enregistrement bloqué"));
   const clean = JSON.parse(JSON.stringify(data)); // strip undefined
   return setDoc(doc(db, col, String(id)), {...clean, _ts: new Date().toISOString()});
 };
-const fbDelete = (col, id) => deleteDoc(doc(db, col, String(id)));
+const fbDelete = (col, id) => fbBloque() ? Promise.reject(new Error("Base non lue : suppression bloquée")) : deleteDoc(doc(db, col, String(id)));
 // Tolérance (en L) sous laquelle un reliquat de volume est considéré comme
 // un résidu d'arrondi et non un vrai reste de vin dans le fût.
 const SEUIL_VIDE = 0.5;
@@ -177,7 +192,12 @@ const fbLoad = async (col, setter) => {
     const snap = await getDocs(collection(db, col));
     const data = snap.docs.map(d => ({...d.data(), id: d.id}));
     if(data.length > 0) setter(data);
-  } catch(e) { console.error("fbLoad error", col, e); }
+    return true;
+  } catch(e) {
+    console.error("fbLoad error", col, e);
+    FB_DERNIERE_ERREUR = [e?.code, e?.message].filter(Boolean).join(" : ").slice(0,200) || String(e);
+    return false;
+  }
 };
 
 const INIT_TONNEAUX = [
@@ -2217,22 +2237,30 @@ export default function App() {
     ["reglagesAnalyses", setReglagesAnalyses],
   ];
 
-  const refreshFromFirebase = async () => {
+  // complet = true : relit aussi les PDF (lourds). Sinon on ne relit que les données légères.
+  const COLS_LOURDES = ["pdfDocs","pdfFactures"];
+  const refreshFromFirebase = async (complet=false) => {
+    if(typeof complet!=="boolean") complet = false;
+    let ok = true;
     for(const [col, setter] of ALL_COLS) {
-      await fbLoad(col, setter);
+      if(!complet && COLS_LOURDES.includes(col)) continue;
+      if(!(await fbLoad(col, setter))) ok = false;
     }
-    await fbLoad("degustateurs", data => {
+    const okDeg = await fbLoad("degustateurs", data => {
       if(data.length>0 && data[0].liste) setDegustateurs(data[0].liste);
     });
+    if(ok && okDeg){ FB_LECTURE_OK = true; setFbErreur(""); }
+    else { FB_LECTURE_OK = false; setFbErreur(FB_DERNIERE_ERREUR || "erreur de lecture"); }
   };
 
   // Chargement initial + polling toutes les 10s
   useEffect(()=>{
-    refreshFromFirebase().then(()=>setFirebaseLoaded(true));
+    refreshFromFirebase(true).then(()=>setFirebaseLoaded(true));
     getDocs(collection(db,"traitements")).then(s=>{
-      if(s.empty){ HIST_TRAITEMENTS.forEach(t=>{ const id=`hist_${t.campagne}_${t.numero}`; fbSave("traitements",id,{...t,id}); }); }
-    });
-    const interval = setInterval(()=>refreshFromFirebase(), 10000);
+      if(s.empty && FB_LECTURE_OK){ HIST_TRAITEMENTS.forEach(t=>{ const id=`hist_${t.campagne}_${t.numero}`; fbSave("traitements",id,{...t,id}).catch(()=>{}); }); }
+    }).catch(e=>console.error("lecture traitements", e));
+    // Relecture toutes les 60 s (au lieu de 10 s) et seulement si la page est visible : beaucoup moins de lectures Firebase
+    const interval = setInterval(()=>{ if(!document.hidden) refreshFromFirebase(false); }, 60000);
     return () => clearInterval(interval);
   }, []);
 
@@ -4538,6 +4566,7 @@ export default function App() {
 
   const selectedT   = selectedFut ? getTonneau(selectedFut) : null;
   const groupeActif = groupeDeVue(view);
+  const [fbErreur, setFbErreur] = useState("");   // message si la base Firebase n'a pas pu être lue
   // Désarchivage automatique des notes archivées avec l'ancienne fonction « Archiver une période »
   const desarchivageFait = React.useRef(false);
   useEffect(()=>{
@@ -4710,7 +4739,7 @@ export default function App() {
         <div style={{flex:1}}/>
         <div style={{display:"flex",gap:"8px",alignItems:"center"}}>
 
-          <button style={{...s.ghost,fontSize:"11px",color:"#2d6a00",borderColor:"#7ab84880"}} onClick={refreshFromFirebase} title="Synchroniser avec Firebase">
+          <button style={{...s.ghost,fontSize:"11px",color:"#2d6a00",borderColor:"#7ab84880"}} onClick={()=>refreshFromFirebase(true)} title="Synchroniser avec Firebase">
             <i className="ti ti-refresh" style={{marginRight:"4px"}}/>Sync
           </button>
         </div>
@@ -4727,6 +4756,14 @@ export default function App() {
           ); })}
         </div>
       </>); })()}
+      {fbErreur&&(
+        <div style={{background:"#b03a2e",color:"#fff",padding:"12px 28px",fontSize:"13px",lineHeight:1.5}}>
+          <b>⚠ La base de données ne répond pas : les données affichées sont incomplètes ou anciennes.</b> Vos données ne sont pas perdues, mais rien ne sera enregistré tant que la connexion n'est pas rétablie.
+          <div style={{fontSize:"11px",opacity:0.9,marginTop:"3px"}}>Détail : {fbErreur}{/quota|resource-exhausted/i.test(fbErreur)?" — quota gratuit Firebase dépassé : il se remet à zéro chaque jour vers 9 h.":""}
+            <button type="button" onClick={()=>refreshFromFirebase(true)} style={{marginLeft:"10px",background:"#fff",color:"#b03a2e",border:"none",borderRadius:"4px",padding:"2px 10px",cursor:"pointer",fontSize:"11px",fontWeight:600}}>Réessayer</button>
+          </div>
+        </div>
+      )}
       <div style={s.main}>
 
         {/* -- DASHBOARD -- */}
