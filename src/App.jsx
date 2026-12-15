@@ -1521,7 +1521,7 @@ export default function App() {
   const [importMsg,   setImportMsg]   = useState("");
 
   // Fût / Cuve form
-  const EMPTY_FUT = { id:"", appellation:"", denomination:"", millesime:"2025", volume:"", tonnelier:"", grain:"", chauffe:"", anneeFut:"", certif:"BIO", statut:"actif", contenuActuel:"", volumeRI:"0", marc:"", commentaire:"" };
+  const EMPTY_FUT = { id:"", appellation:"", denomination:"", millesime:"2025", volume:"", tonnelier:"", grain:"", chauffe:"", anneeFut:"", modele:"", origine:"", certif:"BIO", statut:"actif", contenuActuel:"", volumeRI:"0", marc:"", commentaire:"" };
   const [futForm, setFutForm] = useState(EMPTY_FUT);
 
   // Mouvement form
@@ -2865,7 +2865,8 @@ export default function App() {
     // On part de la fiche existante pour ne rien perdre (noms des vins importés, historique, cépage…)
     let fut = { ...(editingFut||{}), id:futForm.id.trim(), appellation:futForm.appellation, denomination:futForm.denomination.trim(),
       millesime:futForm.millesime?+futForm.millesime:null, volume:vol, tonnelier:futForm.tonnelier,
-      grain:futForm.grain, chauffe:futForm.chauffe, anneeFut:String(futForm.anneeFut||"").trim(), certif:futForm.certif,
+      grain:futForm.grain, chauffe:futForm.chauffe, anneeFut:String(futForm.anneeFut||"").trim(),
+      modele:String(futForm.modele||"").trim(), origine:String(futForm.origine||"").trim(), certif:futForm.certif,
       statut:futForm.statut, contenuActuel:contenu, volumeRI:parseFloat(futForm.volumeRI)||0, marc:futForm.marc||"", commentaire:futForm.commentaire||"" };
     // Si le statut choisi est "vide" (ou si le volume tombe à 0), le fût repart vierge :
     // seules les caractéristiques physiques (numéro, volume, tonnelier, grain, chauffe) sont conservées.
@@ -2899,7 +2900,7 @@ export default function App() {
   const openEditFut = (t) => {
     setFutForm({ id:t.id, appellation:t.appellation||"vins_clairs", denomination:t.denomination,
       millesime:t.millesime||"", volume:t.volume, tonnelier:t.tonnelier||"",
-      grain:t.grain||"", chauffe:t.chauffe||"", anneeFut:t.anneeFut||"", certif:t.certif||"BIO",
+      grain:t.grain||"", chauffe:t.chauffe||"", anneeFut:t.anneeFut||"", modele:t.modele||"", origine:t.origine||"", certif:t.certif||"BIO",
       statut:t.statut||"actif", contenuActuel:t.contenuActuel, volumeRI:t.volumeRI||"", marc:t.marc||"", commentaire:t.commentaire||"" });
     setEditingFut(t);
     setShowFutForm(true);
@@ -3254,13 +3255,13 @@ export default function App() {
   };
 
   const exportTonneauxCSV = () => {
-    const headers = ["ID","Appellation","Denomination","Millesime","Volume (L)","Contenu (L)","Volume RI (L)","Tirable (L)","Marc","Tonnelier","Certif","Statut","Note moyenne fut","Nb campagnes notees"];
+    const headers = ["ID","Appellation","Denomination","Millesime","Volume (L)","Contenu (L)","Volume RI (L)","Tirable (L)","Marc","Tonnelier","Annee fut","Grain","Chauffe","Modele","Origine","Certif","Statut","Note moyenne fut","Nb campagnes notees"];
     const rows = [...tonneaux].sort((a,b)=>{
       const appA = getApc(a.appellation).label||a.appellation||"";
       const appB = getApc(b.appellation).label||b.appellation||"";
       if(appA!==appB) return appA.localeCompare(appB);
       return (a.denomination||"").localeCompare(b.denomination||"");
-    }).map(t=>[t.id,getApc(t.appellation).label||t.appellation||"",t.denomination||"",t.millesime||"",t.volume||0,t.contenuActuel||0,(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0)),Math.max(0,(t.contenuActuel||0)-(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0))),t.marc||"",t.tonnelier||"",t.certif||"",t.statut||"",(noteMoyenneFut(t.id)?.moy??"")!==""?noteMoyenneFut(t.id).moy.toFixed(2).replace(".",","):"",noteMoyenneFut(t.id)?.nbCampagnes||""]);
+    }).map(t=>[t.id,getApc(t.appellation).label||t.appellation||"",t.denomination||"",t.millesime||"",t.volume||0,t.contenuActuel||0,(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0)),Math.max(0,(t.contenuActuel||0)-(t.appellation==="ri"&&!(parseFloat(t.volumeRI)||0)?(t.contenuActuel||0):(parseFloat(t.volumeRI)||0))),t.marc||"",t.tonnelier||"",t.anneeFut||"",t.grain||"",t.chauffe||"",t.modele||"",t.origine||"",t.certif||"",t.statut||"",(noteMoyenneFut(t.id)?.moy??"")!==""?noteMoyenneFut(t.id).moy.toFixed(2).replace(".",","):"",noteMoyenneFut(t.id)?.nbCampagnes||""]);
     const csv = [headers,...rows].map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(";")).join("\n");
     const blob = new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8;"});
     const url = URL.createObjectURL(blob);
@@ -7809,7 +7810,7 @@ export default function App() {
                         </div>
                       </div>
                     )}
-                    {[["Cepage",selectedT.statut==="vide"?"-":selectedT.cepage||"-"],["N Marc",selectedT.statut==="vide"?"-":selectedT.marc||"-"],["Millesime vin",selectedT.statut==="vide"?"-":selectedT.millesime||"-"],["Certification",selectedT.statut==="vide"?"-":selectedT.certif==="BIO"?"🌿 BIO":selectedT.certif||"-"],["Tonnelier",selectedT.tonnelier||"-"],["Année du fût",selectedT.anneeFut||"-"],["Grain",selectedT.grain||"-"],["Chauffe",selectedT.chauffe||"-"],["Capacite",`${selectedT.volume} L`]].map(([k,v])=>(
+                    {[["Cepage",selectedT.statut==="vide"?"-":selectedT.cepage||"-"],["N Marc",selectedT.statut==="vide"?"-":selectedT.marc||"-"],["Millesime vin",selectedT.statut==="vide"?"-":selectedT.millesime||"-"],["Certification",selectedT.statut==="vide"?"-":selectedT.certif==="BIO"?"🌿 BIO":selectedT.certif||"-"],["Tonnelier",selectedT.tonnelier||"-"],["Année du fût",selectedT.anneeFut||"-"],["Grain",selectedT.grain||"-"],["Chauffe",selectedT.chauffe||"-"],["Modèle",selectedT.modele||"-"],["Origine",selectedT.origine||"-"],["Capacite",`${selectedT.volume} L`]].map(([k,v])=>(
                       <div key={k} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:"1px solid #d0c4a0",fontSize:"12px"}}>
                         <span style={{color:"#8a7248"}}>{k}</span><span style={{color:"#1a1205"}}>{v}</span>
                       </div>
@@ -10376,6 +10377,20 @@ export default function App() {
                   <input style={s.inp} value={futForm.chauffe}
                     onChange={e=>setFutForm(f=>({...f,chauffe:e.target.value}))}
                     placeholder="ex. ML, GC, EP"/>
+                </div>
+                <div>
+                  <span style={s.lbl}>Modèle</span>
+                  <input style={s.inp} value={futForm.modele||""} list="fut-modeles"
+                    onChange={e=>setFutForm(f=>({...f,modele:e.target.value}))}
+                    placeholder="ex. Bordelais, Bourguignon"/>
+                  <datalist id="fut-modeles">{[...new Set(tonneaux.map(t=>(t.modele||"").trim()).filter(Boolean))].sort().map(m=><option key={m} value={m}/>)}</datalist>
+                </div>
+                <div>
+                  <span style={s.lbl}>Origine</span>
+                  <input style={s.inp} value={futForm.origine||""} list="fut-origines"
+                    onChange={e=>setFutForm(f=>({...f,origine:e.target.value}))}
+                    placeholder="ex. Forêt de Tronçais, Bertranges"/>
+                  <datalist id="fut-origines">{[...new Set(tonneaux.map(t=>(t.origine||"").trim()).filter(Boolean))].sort().map(m=><option key={m} value={m}/>)}</datalist>
                 </div>
               </div>
 
