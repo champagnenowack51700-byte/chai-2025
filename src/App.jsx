@@ -168,13 +168,30 @@ const JUSTIF_TYPES = {
 // Justificatifs à joindre à un tirage
 const OBJETS_JUSTIF_TIRAGE = {
   bouteilles: {lbl:"Bouteilles",                 ic:"🍾"},
-  bouchage:   {lbl:"Capsules / bouchons",        ic:"🔘"},
-  bidules:    {lbl:"Bidules",                    ic:"⚪"},
+  capsule_bidule: {lbl:"Capsules / bidules",     ic:"🔘"},
+  bouchon:    {lbl:"Bouchons",                   ic:"🟤"},
   oeno:       {lbl:"Levures / liqueur de tirage",ic:"🧪"},
   autre:      {lbl:"Autre",                      ic:"📄"},
 };
-// Champagne : tirage sur capsule + bidule ; coteaux / ratafia : bouchon, pas de bidule
-const objetsRequisTirage = (typeProduit) => (!typeProduit || typeProduit==="champagne") ? ["bouteilles","bouchage","bidules"] : ["bouteilles","bouchage"];
+// Matière d'une facture pour le tirage : choisie par l'utilisateur (objetTirage), sinon devinée d'après le nom / fournisseur
+const devinerObjetTirage = (p) => {
+  const t = String(`${p?.nom||""} ${p?.produits||""} ${p?.fournisseur||""}`).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  if(/bouchon|liege/.test(t)) return "bouchon";
+  if(/capsule|bidule|pelliconi|sparflex|crown|obturateur/.test(t)) return "capsule_bidule";
+  if(/levure|liqueur|sucre|adjuvant|bentonite|alginate|ferment/.test(t)) return "oeno";
+  if(/bouteille|verallia|saverglass|verrerie|\bverre|magnum|jeroboam|estal/.test(t)) return "bouteilles";
+  return "";
+};
+// Fermeture du tirage : capsule + bidule OU bouchon, jamais les deux
+const FERMETURES_TIRAGE = ["capsule_bidule","bouchon"];
+const objetNorm = (k) => (k==="bouchage"||k==="bidules") ? "capsule_bidule" : (k||"");   // anciennes valeurs
+const fermetureTirage = (t) => (t?.justifs||[]).map(l=>objetNorm(l.objet)).find(o=>FERMETURES_TIRAGE.includes(o)) || "";
+// Pièces obligatoires : bouteilles + une fermeture (capsules / bidules ou bouchons)
+const LBL_MANQUANT_TIRAGE = {bouteilles:"Bouteilles", fermeture:"Capsules / bidules ou bouchons"};
+const manquantsJustifTirage = (t) => {
+  const ob = (t?.justifs||[]).map(l=>objetNorm(l.objet));
+  return [...(ob.includes("bouteilles")?[]:["bouteilles"]), ...(fermetureTirage(t)?[]:["fermeture"])];
+};
 
 // Menu principal regroupé par étape du travail ; chaque rubrique affiche ses sous-onglets
 const MENU_GROUPES = [
@@ -1096,7 +1113,7 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
         : (t.levainLevureNom ? `Levain : ${t.levainLevureNom}${t.levainLot?` lot ${t.levainLot}`:""}` : "-");
       const origine = [t.cuveSourceId?nomCuve(t.cuveSourceId):"", ...(t.futsSources||[]).map(f=>`${f}${t.futsSourcesVolumes?.[f]?` (${t.futsSourcesVolumes[f]} L)`:""}`)].filter(Boolean).join("\n")||"-";
       const btl = [[t.qte75,fmt75,t.lot75],[t.qteMagnum,"Magnum",t.lotMagnum],[t.qteJeroboam,"Jéroboam",t.lotJeroboam]].filter(([q])=>num(q)>0).map(([q,f,l])=>`${q} x ${f}${l?` (lot ${l})`:""}`).join("\n")||"-";
-      const docsT = (t.justifs||[]).map(l=>{ const p=[...(data.pdfDocs||[]),...(data.pdfFactures||[])].find(x=>x.id===l.docId); return `${(OBJETS_JUSTIF_TIRAGE[l.objet]||{}).lbl||l.objet} : ${p?[p.fournisseur,p.nom].filter(Boolean).join(" "):"?"}`; }).join("\n")||"-";
+      const docsT = (t.justifs||[]).map(l=>{ const p=[...(data.pdfDocs||[]),...(data.pdfFactures||[])].find(x=>x.id===l.docId); return `${(OBJETS_JUSTIF_TIRAGE[objetNorm(l.objet)]||{}).lbl||l.objet} : ${p?[p.fournisseur,p.nom].filter(Boolean).join(" "):"?"}`; }).join("\n")||"-";
       return [fmtD(t.date), t.cuvee||"-", t.millesime||"-", t.isBio?"BIO":"Non", origine, t.volumeTotal||"-", prods, btl, docsT, t.operateur||"-"];
     })));
   const nT = ajouterDocsOeno(d04, "oeno_tirages", "04t");
@@ -1106,8 +1123,8 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
   let nJT = 0;
   idsLies.forEach(id=>{ const p = tousDocs.find(x=>x.id===id); if(p && ajouterPdf(d04.folder("Justificatifs_tirages"), "04j", p)) nJT++; });
   const anSuivi = [...new Set((data.tirages||[]).map(t=>String(t.date||"").slice(0,4)).filter(a=>/^\d{4}$/.test(a)))].sort().reverse().slice(0,2);
-  const tirSansJustif = tirs.filter(t=>anSuivi.includes(String(t.date||"").slice(0,4))).filter(t=>objetsRequisTirage(t.typeProduit).some(k=>!(t.justifs||[]).some(l=>l.objet===k))).length;
-  if(tirSansJustif>0) alertes.push(`${tirSansJustif} tirage(s) sans toutes leurs factures (bouteilles, capsules / bouchons, bidules).`);
+  const tirSansJustif = tirs.filter(t=>anSuivi.includes(String(t.date||"").slice(0,4))).filter(t=>manquantsJustifTirage(t).length>0).length;
+  if(tirSansJustif>0) alertes.push(`${tirSansJustif} tirage(s) sans toutes leurs factures (bouteilles, capsules / bidules ou bouchons).`);
   const nM = ajouterDocsOeno(d04, "oeno_mouvements", "04m");
   sommaire.push(["04 Traçabilité chai","Mouvements de fûts et cuves",mvts.length],["","Assemblages",asms.length],["","Tirages",tirs.length],
     ["","Factures produits œnologiques",nT.facture+nM.facture],["","Fiches techniques",nT.fiche_technique+nM.fiche_technique],["","Justificatifs des tirages (bouteilles, capsules, bidules…)",nJT]);
@@ -1535,7 +1552,7 @@ export default function App() {
     nouvelleCuveVolume: "",     // capacite nouvelle cuve
     notes: "",
     isBio: false,
-    justifs: [],   // [{objet:"bouteilles"|"bouchage"|"bidules"|"oeno"|"autre", docId}]
+    justifs: [],   // [{objet:"bouteilles"|"capsule_bidule"|"bouchon"|"oeno"|"autre", docId}]
   };
   const [tirageForm, setTirageForm] = useState(TIRAGE_EMPTY);
   const [tirJustifUp, setTirJustifUp] = useState(null);
@@ -1752,7 +1769,8 @@ export default function App() {
       const base64 = e.target.result;
       const pdfDoc = { id:meta.id||`pdf_${Date.now()}`, campagne:String(campagne), nom:nom||file.name, base64, dateUpload:new Date().toISOString(), categorie,
         typeDoc: meta.typeDoc||"calendrier", fournisseur: (meta.fournisseur||"").trim(), dateValidite: meta.dateValidite||"",
-        ...(meta.dateFacture!==undefined?{dateFacture:meta.dateFacture}:{}), ...(meta.produits!==undefined?{produits:meta.produits}:{}) };
+        ...(meta.dateFacture!==undefined?{dateFacture:meta.dateFacture}:{}), ...(meta.produits!==undefined?{produits:meta.produits}:{}),
+        ...(meta.objetTirage?{objetTirage:meta.objetTirage}:{}) };
       // Firestore refuse les documents de plus de 1 Mo : le PDF encodé en base64 pèse ~1,37x le fichier.
       if(base64.length > 1000000) {
         setUploadingPdf(false);
@@ -1890,12 +1908,22 @@ export default function App() {
     const maj = {...base, nom:(f.nom||"").trim()||base.nom, categorie:f.categorie, typeDoc:f.typeDoc, campagne:String(f.campagne||""),
       fournisseur:(f.fournisseur||"").trim(), produits:(f.produits||"").trim(),
       dateFacture: f.typeDoc==="facture" ? (f.dateFacture||"") : (base.dateFacture||""),
-      dateValidite: f.typeDoc==="certificat_bio" ? (f.dateValidite||"") : ""};
+      dateValidite: f.typeDoc==="certificat_bio" ? (f.dateValidite||"") : "",
+      objetTirage: f.objetTirage!==undefined ? (f.objetTirage||"") : (base.objetTirage||"")};
     setPdfDocs(prev=>[...prev.filter(x=>x.id!==maj.id), maj]);
     if(f._src==="pdfFactures") setPdfFactures(prev=>prev.filter(x=>x.id!==f.id));
     fbSave("pdfDocs", maj.id, maj)
       .then(()=>{ if(f._src==="pdfFactures") fbDelete("pdfFactures", f.id); })
       .catch(err=>alert("La modification n'a pas pu être enregistrée : "+(err?.message||err)));
+  };
+  // Classe une facture comme bouteilles / capsules / bidules… (sans la déplacer de sa rubrique)
+  const classerObjetTirage = (doc, objet) => {
+    const col = doc._src==="pdfFactures" ? "pdfFactures" : "pdfDocs";
+    const base = (col==="pdfFactures" ? pdfFactures : pdfDocs).find(x=>x.id===doc.id);
+    if(!base || (base.objetTirage||"")===(objet||"")) return;
+    const maj = {...base, objetTirage:objet||""};
+    if(col==="pdfFactures") setPdfFactures(prev=>prev.map(x=>x.id===maj.id?maj:x)); else setPdfDocs(prev=>prev.map(x=>x.id===maj.id?maj:x));
+    fbSave(col, maj.id, maj).catch(err=>alert("Le classement n'a pas pu être enregistré : "+(err?.message||err)));
   };
   // ---- Facture → entrées en stock ----
   const preparerEntreeStock = async (doc) => {
@@ -6628,18 +6656,18 @@ export default function App() {
                   )}
                   {(()=>{
                     const liens = (t.justifs||[]);
-                    const manquants = suiviJustifTirage(t) ? objetsRequisTirage(t.typeProduit).filter(k=>!liens.some(l=>l.objet===k)) : [];
+                    const manquants = suiviJustifTirage(t) ? manquantsJustifTirage(t) : [];
                     if(!suiviJustifTirage(t) && !liens.length) return null;
                     return (
                       <div style={{marginTop:"10px",paddingTop:"10px",borderTop:"0.5px solid #ede5d4",display:"flex",alignItems:"center",gap:"6px",flexWrap:"wrap",fontSize:"11px"}}>
                         <span style={{color:"#9a8870"}}>📎 Justificatifs :</span>
-                        {liens.map((l,i)=>{ const d=justifs.find(p=>p.id===l.docId); const o=OBJETS_JUSTIF_TIRAGE[l.objet]||OBJETS_JUSTIF_TIRAGE.autre; return (
+                        {liens.map((l,i)=>{ const d=justifs.find(p=>p.id===l.docId); const o=OBJETS_JUSTIF_TIRAGE[objetNorm(l.objet)]||OBJETS_JUSTIF_TIRAGE.autre; return (
                           <button key={i} type="button" disabled={!d} title={d?"Ouvrir le document":"Document supprimé"} onClick={()=>d&&(d._src==="pdfFactures"?openPdfFacture(d):openPdf(d))}
                             style={{background:d?"#e2f2e6":"#fbe9e7",border:`0.5px solid ${d?"#9fd0ad":"#e8b4ab"}`,color:d?"#1a5a30":"#b03a2e",borderRadius:"12px",padding:"2px 9px",fontSize:"11px",cursor:d?"pointer":"default",fontFamily:"inherit"}}>
                             {o.ic} {o.lbl} : {d?[d.fournisseur,d.nom].filter(Boolean).join(" · "):"supprimé"}
                           </button>
                         ); })}
-                        {manquants.map(k=><span key={k} style={{background:"#fbe6d0",color:"#a0520a",border:"0.5px solid #e8c49a",borderRadius:"12px",padding:"2px 9px"}}>⚠ {OBJETS_JUSTIF_TIRAGE[k].lbl} manquant</span>)}
+                        {manquants.map(k=><span key={k} style={{background:"#fbe6d0",color:"#a0520a",border:"0.5px solid #e8c49a",borderRadius:"12px",padding:"2px 9px"}}>⚠ {LBL_MANQUANT_TIRAGE[k]} manquant</span>)}
                         {suiviJustifTirage(t)&&<button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 8px",marginLeft:"auto"}} onClick={()=>{ setJustCamp(String(t.date||"").slice(0,4)); setJustTirOuvert(t.id); setTirJustifUp(null); setView("justif_tirage"); window.scrollTo(0,0); }}>Gérer dans Justificatifs →</button>}
                       </div>
                     );
@@ -6726,9 +6754,9 @@ export default function App() {
           const badgeValidite = (p) => { const e = etatCertifJustif(p); if(!e) return null; return <span style={{fontSize:"10px",background:e.bg,color:e.c,borderRadius:"8px",padding:"1px 7px",whiteSpace:"nowrap"}}>{e.txt}</span>; };
           const voirDocsProduit = (nom) => { setJustRecherche(nom); setJustCamp(""); setJustCat(""); setJustFourn(""); setView("justif_fournisseurs"); };
           const ouvrirForm = (p) => setJustForm(p ? {mode:"modif", id:p.id, _src:p._src, nom:p.nom||"", typeDoc:p._type, categorie:p._cat, campagne:p._camp||String(new Date().getFullYear()),
-              fournisseur:p.fournisseur||"", produits:p.produits||"", dateFacture:p.dateFacture||"", dateValidite:p.dateValidite||""}
+              fournisseur:p.fournisseur||"", produits:p.produits||"", dateFacture:p.dateFacture||"", dateValidite:p.dateValidite||"", objetTirage:p.objetTirage||""}
             : {mode:"ajout", file:null, nom:"", typeDoc:domPage==="officiel"?"officiel":"facture", categorie:justCat||JUSTIF_CATS.find(c=>c.dom===(domPage||"vigne"))?.cat||"traitements",
-              campagne:justCamp||String(new Date().getFullYear()), fournisseur:"", produits:"", dateFacture:"", dateValidite:""});
+              campagne:justCamp||String(new Date().getFullYear()), fournisseur:"", produits:"", dateFacture:"", dateValidite:"", objetTirage:""});
           const D = JUSTIF_DOMAINES[domPage];
           const titre = domPage ? `${D.ic} ${D.lbl}` : sousPage==="justif_fournisseurs" ? "🏷 Par fournisseur" : "⚠ À vérifier pour l'audit bio";
           const btnAct = (p) => (<>
@@ -6779,7 +6807,10 @@ export default function App() {
                 const tirs = [...tirages].filter(t=>suiviJustifTirage(t) && (!justCamp || String(t.date||"").slice(0,4)===justCamp)).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
                 const proposables = justifs.filter(p=>p._type==="facture"||p._type==="fiche_technique"||p._type==="certificat_bio").sort((a,b)=>(b._date||"").localeCompare(a._date||""));
                 const majTirage = (t, justifsT) => { const maj = {...t, justifs:justifsT}; setTirages(prev=>prev.map(x=>x.id===t.id?maj:x)); saveTirage(maj); };
-                const lier = (t, objet, docId) => { if(!docId) return; majTirage(t, [...(t.justifs||[]).filter(l=>!(l.docId===docId&&l.objet===objet)), {objet, docId}]); };
+                const lier = (t, objet, docId) => { if(!docId) return;
+                  const ferm = fermetureTirage(t);
+                  if(FERMETURES_TIRAGE.includes(objet) && ferm && ferm!==objet) return alert(`Ce tirage a déjà une facture de ${OBJETS_JUSTIF_TIRAGE[ferm].lbl.toLowerCase()} : c'est soit capsules / bidules, soit bouchons. Retirez-la d'abord pour changer.`);
+                  const d = justifs.find(p=>p.id===docId); if(d && !d.objetTirage) classerObjetTirage(d, objet); majTirage(t, [...(t.justifs||[]).filter(l=>!(l.docId===docId&&l.objet===objet)), {objet, docId}]); };
                 const delier = (t, i) => majTirage(t, (t.justifs||[]).filter((_,j)=>j!==i));
                 const up = tirJustifUp;
                 const validerUp = (t) => {
@@ -6788,11 +6819,11 @@ export default function App() {
                   const id = `pdf_${Date.now()}`;
                   const camp = String((up.dateFacture||t.date||new Date().toISOString()).slice(0,4));
                   uploadPdf(up.file, camp, up.nom.trim()||up.file.name.replace(/\.pdf$/i,""), up.objet==="oeno"?"oeno_tirages":"matieres_seches",
-                    {id, typeDoc:"facture", fournisseur:up.fournisseur, dateFacture:up.dateFacture||"", produits:OBJETS_JUSTIF_TIRAGE[up.objet]?.lbl||""});
+                    {id, typeDoc:"facture", fournisseur:up.fournisseur, dateFacture:up.dateFacture||"", produits:OBJETS_JUSTIF_TIRAGE[up.objet]?.lbl||"", objetTirage:up.objet});
                   lier(t, up.objet, id);
                   setTirJustifUp(null);
                 };
-                const nbIncomplets = tirs.filter(t=>objetsRequisTirage(t.typeProduit).some(k=>!(t.justifs||[]).some(l=>l.objet===k))).length;
+                const nbIncomplets = tirs.filter(t=>manquantsJustifTirage(t).length>0).length;
                 return (
                   <div style={{marginBottom:"18px"}}>
                     <div style={{display:"flex",alignItems:"baseline",gap:"10px",marginBottom:"8px",flexWrap:"wrap"}}>
@@ -6804,8 +6835,9 @@ export default function App() {
                     <div style={{display:"grid",gap:"10px"}}>
                       {tirs.map(t=>{
                         const liens = t.justifs||[];
-                        const requis = objetsRequisTirage(t.typeProduit);
-                        const manquants = requis.filter(k=>!liens.some(l=>l.objet===k));
+                        const manquants = manquantsJustifTirage(t);
+                        const ferm = fermetureTirage(t);
+                        const obLies = [...new Set(liens.map(l=>objetNorm(l.objet)))];
                         const ouvert = justTirOuvert===t.id;
                         return (
                           <div key={t.id} style={{...s.card,padding:"10px 14px",borderLeft:`3px solid ${manquants.length?"#e8a040":"#1a7a40"}`}}>
@@ -6814,20 +6846,24 @@ export default function App() {
                               <span style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#2C3E50"}}>{t.cuvee}{t.millesime?` ${t.millesime}`:""}</span>
                               <span style={{fontSize:"11px",color:"#9a8870"}}>{fmt(t.date)}{t.typeProduit&&t.typeProduit!=="champagne"?` · ${({coteaux_blanc:"Coteaux blanc",coteaux_rouge:"Coteaux rouge",ratafia:"Ratafia"})[t.typeProduit]||t.typeProduit}`:""}</span>
                               <span style={{marginLeft:"auto",display:"flex",gap:"5px",flexWrap:"wrap"}}>
-                                {Object.entries(OBJETS_JUSTIF_TIRAGE).filter(([k])=>requis.includes(k)||liens.some(l=>l.objet===k)).map(([k,o])=>{ const ok=liens.some(l=>l.objet===k); return (
-                                  <span key={k} style={{fontSize:"10px",borderRadius:"10px",padding:"1px 8px",background:ok?"#e2f2e6":"#fbe6d0",color:ok?"#1a7a40":"#a0520a"}}>{ok?"✓":"⚠"} {o.lbl}</span>
-                                ); })}
+                                {[...obLies.filter(k=>OBJETS_JUSTIF_TIRAGE[k]).map(k=>[k,true,OBJETS_JUSTIF_TIRAGE[k].lbl]), ...manquants.map(k=>[k,false,LBL_MANQUANT_TIRAGE[k]])]
+                                  .sort((a,b)=>["bouteilles","capsule_bidule","bouchon","fermeture","oeno","autre"].indexOf(a[0])-["bouteilles","capsule_bidule","bouchon","fermeture","oeno","autre"].indexOf(b[0]))
+                                  .map(([k,ok,lbl])=>(
+                                  <span key={k} style={{fontSize:"10px",borderRadius:"10px",padding:"1px 8px",background:ok?"#e2f2e6":"#fbe6d0",color:ok?"#1a7a40":"#a0520a"}}>{ok?"✓":"⚠"} {lbl}</span>
+                                ))}
                               </span>
                             </div>
                             {ouvert&&(
                               <div style={{display:"grid",gap:"6px",marginTop:"10px"}}>
-                                {Object.entries(OBJETS_JUSTIF_TIRAGE).map(([k,o])=>{
-                                  const ici = liens.map((l,i)=>({...l,i})).filter(l=>l.objet===k);
-                                  const manque = requis.includes(k) && !ici.length;
+                                {!ferm&&<div style={{fontSize:"11px",color:"#7a6840",fontStyle:"italic"}}>Fermeture : liez une facture de capsules / bidules <b>ou</b> de bouchons (l'un ou l'autre).</div>}
+                                {Object.entries(OBJETS_JUSTIF_TIRAGE).filter(([k])=>!(ferm && FERMETURES_TIRAGE.includes(k) && k!==ferm)).map(([k,o])=>{
+                                  const ici = liens.map((l,i)=>({...l,i})).filter(l=>objetNorm(l.objet)===k);
+                                  const requisK = k==="bouteilles" || FERMETURES_TIRAGE.includes(k);
+                                  const manque = k==="bouteilles" ? !ici.length : FERMETURES_TIRAGE.includes(k) ? !ferm : false;
                                   return (
                                     <div key={k} style={{background:"#fffdf7",border:`0.5px solid ${manque?"#e8b04a":"#e2d9c5"}`,borderRadius:"6px",padding:"7px 10px"}}>
                                       <div style={{display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap"}}>
-                                        <div style={{fontSize:"12px",fontWeight:600,color:"#2C3E50",minWidth:"200px"}}>{o.ic} {o.lbl}{requis.includes(k)&&<span style={{color:"#a0520a"}}> *</span>}</div>
+                                        <div style={{fontSize:"12px",fontWeight:600,color:"#2C3E50",minWidth:"200px"}}>{o.ic} {o.lbl}{requisK&&<span style={{color:"#a0520a"}}> *</span>}{ferm===k&&<div style={{fontSize:"10px",fontWeight:400,color:"#9a8870"}}>{k==="bouchon"?"tirage sous bouchon : pas de capsule / bidule":"tirage sur capsule : pas de bouchon"}</div>}</div>
                                         {ici.map(l=>{ const d=justifs.find(p=>p.id===l.docId); return (
                                           <span key={l.i} style={{display:"inline-flex",alignItems:"center",gap:"5px",background:"#e2f2e6",border:"0.5px solid #9fd0ad",borderRadius:"12px",padding:"2px 4px 2px 9px",fontSize:"11px",color:"#1a5a30"}}>
                                             {d ? <span style={{cursor:"pointer",textDecoration:"underline"}} title="Ouvrir" onClick={()=>d._src==="pdfFactures"?openPdfFacture(d):openPdf(d)}>{[d.fournisseur,d.nom].filter(Boolean).join(" · ")}{d._date?` (${fmt(d._date)})`:""}</span>
@@ -6837,10 +6873,22 @@ export default function App() {
                                         ); })}
                                         {manque&&<span style={{fontSize:"11px",color:"#a0520a"}}>manquant</span>}
                                         <div style={{marginLeft:"auto",display:"flex",gap:"6px",alignItems:"center"}}>
-                                          <select style={{...s.sel,width:"auto",maxWidth:"280px",fontSize:"11px",padding:"4px 6px"}} value="" onChange={e=>lier(t,k,e.target.value)}>
-                                            <option value="">Lier une facture existante…</option>
-                                            {proposables.filter(p=>!ici.some(l=>l.docId===p.id)).map(p=><option key={p.id} value={p.id}>{[p._date?fmt(p._date):"", p.fournisseur, p.nom].filter(Boolean).join(" · ")}</option>)}
-                                          </select>
+                                          {(()=>{
+                                            const dispo = proposables.filter(p=>!ici.some(l=>l.docId===p.id));
+                                            const lib = (p) => [p._date?fmt(p._date):"", p.fournisseur, p.nom].filter(Boolean).join(" · ");
+                                            const classees = dispo.filter(p=>objetNorm(p.objetTirage)===k);
+                                            const suggerees = dispo.filter(p=>!p.objetTirage && devinerObjetTirage(p)===k);
+                                            const aClasser = dispo.filter(p=>!p.objetTirage && !devinerObjetTirage(p) && p._dom==="tirage");
+                                            const n = classees.length+suggerees.length+aClasser.length;
+                                            return (
+                                              <select style={{...s.sel,width:"auto",maxWidth:"300px",fontSize:"11px",padding:"4px 6px"}} value="" onChange={e=>lier(t,k,e.target.value)} disabled={!n}>
+                                                <option value="">{n?`Lier une facture (${n} proposée${n>1?"s":""})…`:"Aucune facture de ce type"}</option>
+                                                {classees.length>0&&<optgroup label={`${o.ic} ${o.lbl}`}>{classees.map(p=><option key={p.id} value={p.id}>{lib(p)}</option>)}</optgroup>}
+                                                {suggerees.length>0&&<optgroup label="Probablement (à confirmer)">{suggerees.map(p=><option key={p.id} value={p.id}>{lib(p)}</option>)}</optgroup>}
+                                                {aClasser.length>0&&<optgroup label="Non classées (rubrique Tirage)">{aClasser.map(p=><option key={p.id} value={p.id}>{lib(p)}</option>)}</optgroup>}
+                                              </select>
+                                            );
+                                          })()}
                                           <label style={{...s.ghostSm,cursor:"pointer",fontSize:"11px",whiteSpace:"nowrap"}}>
                                             {uploadingPdf?"Envoi…":"+ PDF"}
                                             <input type="file" accept=".pdf" style={{display:"none"}} onChange={e=>{ const file=e.target.files[0]; if(file) setTirJustifUp({tirageId:t.id, objet:k, file, nom:file.name.replace(/\.pdf$/i,""), fournisseur:"", dateFacture:""}); e.target.value=""; }}/>
@@ -6886,7 +6934,16 @@ export default function App() {
                             {docs.map(p=>(
                               <tr key={p._src+p.id} style={{borderTop:"0.5px solid #eee4d0",verticalAlign:"top"}}>
                                 <td style={{padding:"7px 12px",whiteSpace:"nowrap",color:"#6a5838"}}>{p._date?fmt(p._date):"-"}</td>
-                                <td style={{padding:"7px 9px"}}><div style={{fontWeight:500,color:"#1a1205",wordBreak:"break-word"}}>{p.nom||"(sans nom)"}</div>{p.produits&&<div style={{fontSize:"10px",color:"#7a6840"}}>Produits : {p.produits}</div>}</td>
+                                <td style={{padding:"7px 9px"}}><div style={{fontWeight:500,color:"#1a1205",wordBreak:"break-word"}}>{p.nom||"(sans nom)"}</div>{p.produits&&<div style={{fontSize:"10px",color:"#7a6840"}}>Produits : {p.produits}</div>}
+                                  {domPage==="tirage"&&p._type==="facture"&&(
+                                    <div style={{marginTop:"3px",display:"flex",alignItems:"center",gap:"5px",fontSize:"10px",color:"#7a6840"}}>Facture de
+                                      <select value={objetNorm(p.objetTirage)} onChange={e=>classerObjetTirage(p, e.target.value)}
+                                        style={{fontSize:"10px",padding:"1px 4px",borderRadius:"4px",border:`0.5px solid ${p.objetTirage?"#9fd0ad":"#e8b04a"}`,background:p.objetTirage?"#e2f2e6":"#fbe6d0",color:"#2C3E50",fontFamily:"inherit"}}>
+                                        <option value="">{devinerObjetTirage(p)?`? ${OBJETS_JUSTIF_TIRAGE[devinerObjetTirage(p)].lbl} (à confirmer)`:"? à préciser"}</option>
+                                        {Object.entries(OBJETS_JUSTIF_TIRAGE).map(([k,o])=><option key={k} value={k}>{o.ic} {o.lbl}</option>)}
+                                      </select>
+                                    </div>
+                                  )}</td>
                                 {plusieursCats&&<td style={{padding:"7px 9px",whiteSpace:"nowrap"}}><span style={{fontSize:"10px",background:D.bg,color:D.c,borderRadius:"8px",padding:"1px 7px"}}>{p._catLbl}</span></td>}
                                 <td style={{padding:"7px 9px",color:"#4a3c24"}}>{p.fournisseur||""}</td>
                                 <td style={{padding:"7px 9px",fontFamily:"monospace",color:"#7a6840"}}>{p._camp}</td>
@@ -7028,7 +7085,8 @@ export default function App() {
                   if(f.mode==="ajout"){
                     uploadPdf(f.file, f.campagne, f.nom.trim()||f.file.name.replace(/\.pdf$/i,""), f.categorie,
                       {typeDoc: officiel ? f.categorie : typeEff, fournisseur:f.fournisseur, dateValidite: typeEff==="certificat_bio"?f.dateValidite:"",
-                       dateFacture: typeEff==="facture"?(f.dateFacture||""):(f.dateFacture||undefined), produits:(f.produits||"").trim()});
+                       dateFacture: typeEff==="facture"?(f.dateFacture||""):(f.dateFacture||undefined), produits:(f.produits||"").trim(),
+                       objetTirage: catInfo?.dom==="tirage" ? (f.objetTirage||devinerObjetTirage(f)) : ""});
                   } else enregistrerModifJustif({...f, typeDoc: officiel ? f.categorie : typeEff});
                   setJustForm(null);
                 };
@@ -7055,6 +7113,11 @@ export default function App() {
                         <div><label style={s.lbl}>Fournisseur{["facture","certificat_bio"].includes(typeEff)?" *":""}</label>
                           <input style={s.inp} list="justif-fourn" value={f.fournisseur} onChange={e=>maj({fournisseur:e.target.value})}/>
                           <datalist id="justif-fourn">{fournDispo.map(x=><option key={x} value={x}/>)}</datalist></div>
+                        {catInfo?.dom==="tirage"&&<div><label style={s.lbl}>Facture de…</label>
+                          <select style={s.sel} value={f.objetTirage||""} onChange={e=>maj({objetTirage:e.target.value})}>
+                            <option value="">{devinerObjetTirage(f)?`(auto : ${OBJETS_JUSTIF_TIRAGE[devinerObjetTirage(f)].lbl})`:"— à préciser —"}</option>
+                            {Object.entries(OBJETS_JUSTIF_TIRAGE).map(([k,o])=><option key={k} value={k}>{o.ic} {o.lbl}</option>)}
+                          </select></div>}
                         {typeEff==="facture"&&<div><label style={s.lbl}>Date de la facture</label><input type="date" style={s.inp} value={f.dateFacture} onChange={e=>maj({dateFacture:e.target.value})}/></div>}
                         {typeEff==="certificat_bio"&&<div><label style={s.lbl}>Valide jusqu'au</label><input type="date" style={s.inp} value={f.dateValidite} onChange={e=>maj({dateValidite:e.target.value})}/></div>}
                         {!officiel&&f.categorie!=="analyses_labo"&&<div style={{gridColumn:"1 / -1"}}><label style={s.lbl}>Produits concernés (séparés par des virgules)</label>
