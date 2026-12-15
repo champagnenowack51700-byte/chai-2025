@@ -136,6 +136,7 @@ const JUSTIF_DOMAINES = {
   vinif:    {lbl:"Vinification",   ic:"🍷", c:"#7a1f3d", bg:"#f5e3ea"},
   stock:    {lbl:"Stock produits", ic:"📦", c:"#7a5200", bg:"#f5ead4"},
   officiel: {lbl:"Officiel",       ic:"🏛", c:"#185FA5", bg:"#e6f0fb"},
+  tirage:   {lbl:"Tirage",         ic:"🍾", c:"#533AB7", bg:"#ece6f7"},
   labo:     {lbl:"Laboratoire",    ic:"🧪", c:"#533AB7", bg:"#ece6f7"},
   autre:    {lbl:"Divers",         ic:"📁", c:"#6a5838", bg:"#f0ede8"},
 };
@@ -145,7 +146,8 @@ const JUSTIF_CATS = [
   {cat:"amendements",         dom:"vigne",    lbl:"Amendements"},
   {cat:"oeno_vendanges",      dom:"vinif",    lbl:"Vendanges / pressoir"},
   {cat:"oeno_mouvements",     dom:"vinif",    lbl:"Élevage / mouvements"},
-  {cat:"oeno_tirages",        dom:"vinif",    lbl:"Tirage"},
+  {cat:"oeno_tirages",        dom:"tirage",   lbl:"Produits œnologiques du tirage"},
+  {cat:"matieres_seches",     dom:"tirage",   lbl:"Bouteilles, capsules, bidules"},
   {cat:"stock_produits",      dom:"stock",    lbl:"Achats de produits"},
   {cat:"declaration_recolte", dom:"officiel", lbl:"Déclaration de récolte"},
   {cat:"parcellaire_civc",    dom:"officiel", lbl:"Parcellaire CIVC"},
@@ -163,6 +165,17 @@ const JUSTIF_TYPES = {
   autre:            {lbl:"Autre",                   ic:"📄"},
 };
 
+// Justificatifs à joindre à un tirage
+const OBJETS_JUSTIF_TIRAGE = {
+  bouteilles: {lbl:"Bouteilles",                 ic:"🍾"},
+  bouchage:   {lbl:"Capsules / bouchons",        ic:"🔘"},
+  bidules:    {lbl:"Bidules",                    ic:"⚪"},
+  oeno:       {lbl:"Levures / liqueur de tirage",ic:"🧪"},
+  autre:      {lbl:"Autre",                      ic:"📄"},
+};
+// Champagne : tirage sur capsule + bidule ; coteaux / ratafia : bouchon, pas de bidule
+const objetsRequisTirage = (typeProduit) => (!typeProduit || typeProduit==="champagne") ? ["bouteilles","bouchage","bidules"] : ["bouteilles","bouchage"];
+
 // Menu principal regroupé par étape du travail ; chaque rubrique affiche ses sous-onglets
 const MENU_GROUPES = [
   {id:"accueil",  lbl:"Accueil",         pages:[["dashboard","Accueil"]]},
@@ -171,10 +184,10 @@ const MENU_GROUPES = [
   {id:"chai",     lbl:"Chai",            pages:[["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["assemblage","Assemblage"]]},
   {id:"suivi",    lbl:"Suivi des vins",  pages:[["analyses","Analyses"],["degustations","Dégustation"]]},
   {id:"tirage",   lbl:"Tirage & Stock",  pages:[["tirages","Tirage"],["stock","Stock"],["registre_millesimes","Registre des millésimes"]]},
-  {id:"justif",   lbl:"Justificatifs",   pages:[["justif_vigne","🌿 Vigne"],["justif_vinif","🍷 Vinification"],["justif_stock","📦 Stock produits"],["justif_officiel","🏛 Officiel"],["justif_labo","🧪 Laboratoire"],["justif_autre","📁 Divers"],["justif_fournisseurs","🏷 Par fournisseur"],["justif_audit","⚠ À vérifier (audit bio)"]]},
+  {id:"justif",   lbl:"Justificatifs",   pages:[["justif_vigne","🌿 Vigne"],["justif_vinif","🍷 Vinification"],["justif_tirage","🍾 Tirage"],["justif_stock","📦 Stock produits"],["justif_officiel","🏛 Officiel"],["justif_labo","🧪 Laboratoire"],["justif_autre","📁 Divers"],["justif_fournisseurs","🏷 Par fournisseur"],["justif_audit","⚠ À vérifier (audit bio)"]]},
 ];
 const groupeDeVue = (v) => MENU_GROUPES.find(g=>g.pages.some(([x])=>x===(v==="fiche"?"tonneaux":v==="justificatifs"?"justif_vigne":v))) || MENU_GROUPES[0];
-const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche","registre_millesimes","justificatifs","justif_vigne","justif_vinif","justif_stock","justif_officiel","justif_labo","justif_autre","justif_fournisseurs","justif_audit"];
+const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche","registre_millesimes","justificatifs","justif_vigne","justif_vinif","justif_tirage","justif_stock","justif_officiel","justif_labo","justif_autre","justif_fournisseurs","justif_audit"];
 const getInitialView = () => {
   try {
     const v = new URLSearchParams(window.location.search).get("view");
@@ -1075,7 +1088,7 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
     })));
   const tirs = (data.tirages||[]).filter(t=>dansPeriode(t.date)).sort((a,b)=>(a.date||"").localeCompare(b.date||""));
   d04.file("3_Tirages.pdf", registre("Traçabilité - tirages", `${tirs.length} tirage(s)`,
-    ["Date","Cuvée","Millésime","BIO","Origine du vin","Volume vin (L)","Produits œnologiques (qté, lot)","Bouteilles (lot)","Opérateur"],
+    ["Date","Cuvée","Millésime","BIO","Origine du vin","Volume vin (L)","Produits œnologiques (qté, lot)","Bouteilles (lot)","Justificatifs","Opérateur"],
     tirs.map(t=>{
       const fmt75 = t.typeProduit==="ratafia"?"50cl":"75cl";
       const prods = (t.produitsOeno||[]).length
@@ -1083,12 +1096,20 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
         : (t.levainLevureNom ? `Levain : ${t.levainLevureNom}${t.levainLot?` lot ${t.levainLot}`:""}` : "-");
       const origine = [t.cuveSourceId?nomCuve(t.cuveSourceId):"", ...(t.futsSources||[]).map(f=>`${f}${t.futsSourcesVolumes?.[f]?` (${t.futsSourcesVolumes[f]} L)`:""}`)].filter(Boolean).join("\n")||"-";
       const btl = [[t.qte75,fmt75,t.lot75],[t.qteMagnum,"Magnum",t.lotMagnum],[t.qteJeroboam,"Jéroboam",t.lotJeroboam]].filter(([q])=>num(q)>0).map(([q,f,l])=>`${q} x ${f}${l?` (lot ${l})`:""}`).join("\n")||"-";
-      return [fmtD(t.date), t.cuvee||"-", t.millesime||"-", t.isBio?"BIO":"Non", origine, t.volumeTotal||"-", prods, btl, t.operateur||"-"];
+      const docsT = (t.justifs||[]).map(l=>{ const p=[...(data.pdfDocs||[]),...(data.pdfFactures||[])].find(x=>x.id===l.docId); return `${(OBJETS_JUSTIF_TIRAGE[l.objet]||{}).lbl||l.objet} : ${p?[p.fournisseur,p.nom].filter(Boolean).join(" "):"?"}`; }).join("\n")||"-";
+      return [fmtD(t.date), t.cuvee||"-", t.millesime||"-", t.isBio?"BIO":"Non", origine, t.volumeTotal||"-", prods, btl, docsT, t.operateur||"-"];
     })));
   const nT = ajouterDocsOeno(d04, "oeno_tirages", "04t");
+  // Justificatifs liés aux tirages (bouteilles, capsules, bidules…), quelle que soit leur rubrique
+  const tousDocs = [...(data.pdfDocs||[]), ...(data.pdfFactures||[])];
+  const idsLies = [...new Set(tirs.flatMap(t=>(t.justifs||[]).map(l=>l.docId)))];
+  let nJT = 0;
+  idsLies.forEach(id=>{ const p = tousDocs.find(x=>x.id===id); if(p && ajouterPdf(d04.folder("Justificatifs_tirages"), "04j", p)) nJT++; });
+  const tirSansJustif = tirs.filter(t=>objetsRequisTirage(t.typeProduit).some(k=>!(t.justifs||[]).some(l=>l.objet===k))).length;
+  if(tirSansJustif>0) alertes.push(`${tirSansJustif} tirage(s) sans toutes leurs factures (bouteilles, capsules / bouchons, bidules).`);
   const nM = ajouterDocsOeno(d04, "oeno_mouvements", "04m");
   sommaire.push(["04 Traçabilité chai","Mouvements de fûts et cuves",mvts.length],["","Assemblages",asms.length],["","Tirages",tirs.length],
-    ["","Factures produits œnologiques",nT.facture+nM.facture],["","Fiches techniques",nT.fiche_technique+nM.fiche_technique]);
+    ["","Factures produits œnologiques",nT.facture+nM.facture],["","Fiches techniques",nT.fiche_technique+nM.fiche_technique],["","Justificatifs des tirages (bouteilles, capsules, bidules…)",nJT]);
   const tirSansProd = tirs.filter(t=>!(t.produitsOeno||[]).length && !t.levainLevureNom).length;
   if(tirSansProd>0) alertes.push(`${tirSansProd} tirage(s) sans produit œnologique renseigné.`);
 
@@ -1513,8 +1534,11 @@ export default function App() {
     nouvelleCuveVolume: "",     // capacite nouvelle cuve
     notes: "",
     isBio: false,
+    justifs: [],   // [{objet:"bouteilles"|"bouchage"|"bidules"|"oeno"|"autre", docId}]
   };
   const [tirageForm, setTirageForm] = useState(TIRAGE_EMPTY);
+  const [tirJustifUp, setTirJustifUp] = useState(null);
+  const [justTirOuvert, setJustTirOuvert] = useState(null);
   const [campFutId,    setCampFutId]    = useState(null);
   const [campagnes,    setCampagnes]    = useState([]);
   const [campForm,     setCampForm]     = useState({annee:"", denomination:"", millesime:"", notes:""});
@@ -1722,7 +1746,7 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = (e) => {
       const base64 = e.target.result;
-      const pdfDoc = { id:`pdf_${Date.now()}`, campagne:String(campagne), nom:nom||file.name, base64, dateUpload:new Date().toISOString(), categorie,
+      const pdfDoc = { id:meta.id||`pdf_${Date.now()}`, campagne:String(campagne), nom:nom||file.name, base64, dateUpload:new Date().toISOString(), categorie,
         typeDoc: meta.typeDoc||"calendrier", fournisseur: (meta.fournisseur||"").trim(), dateValidite: meta.dateValidite||"",
         ...(meta.dateFacture!==undefined?{dateFacture:meta.dateFacture}:{}), ...(meta.produits!==undefined?{produits:meta.produits}:{}) };
       // Firestore refuse les documents de plus de 1 Mo : le PDF encodé en base64 pèse ~1,37x le fichier.
@@ -2996,7 +3020,9 @@ export default function App() {
       nouvelleCuveVolume:t.nouvelleCuveVolume||"",
       isBio:t.isBio||false,
       isBioManuel:t.isBioManuel||false,
+      justifs:Array.isArray(t.justifs)?t.justifs:[],
     });
+    setTirJustifUp(null);
     setEditingTirage(t); setShowTirageForm(true);
   };
 
@@ -4224,7 +4250,7 @@ export default function App() {
   };
   const renderFacturesOeno = (onglet, annee, verrouille=false) => {
     const categorie = "oeno_"+onglet;
-    if(categorie) return <LienJustificatifs cats={[categorie]} campagne={annee} titre="Produits œnologiques : factures, certificats bio, fiches techniques"/>;
+    if(categorie) return <LienJustificatifs cats={onglet==="tirages"?[categorie,"matieres_seches"]:[categorie]} campagne={annee} titre={onglet==="tirages"?"Factures du tirage : produits œnologiques, bouteilles, capsules, bidules":"Produits œnologiques : factures, certificats bio, fiches techniques"}/>;
     const anneeAjout = annee || new Date().getFullYear().toString();
     const filtreType = filtreTypeOeno[onglet]||"tous";
     const docsAnnee = pdfDocs.filter(p=>p.categorie===categorie && (!annee || p.campagne===String(annee)));
@@ -6596,6 +6622,23 @@ export default function App() {
                       <span style={{color:"#9a8870",fontSize:"11px"}}>{t.volAssemble?.toFixed(1)} L</span>
                     </div>
                   )}
+                  {(()=>{
+                    const liens = (t.justifs||[]);
+                    const manquants = objetsRequisTirage(t.typeProduit).filter(k=>!liens.some(l=>l.objet===k));
+                    return (
+                      <div style={{marginTop:"10px",paddingTop:"10px",borderTop:"0.5px solid #ede5d4",display:"flex",alignItems:"center",gap:"6px",flexWrap:"wrap",fontSize:"11px"}}>
+                        <span style={{color:"#9a8870"}}>📎 Justificatifs :</span>
+                        {liens.map((l,i)=>{ const d=justifs.find(p=>p.id===l.docId); const o=OBJETS_JUSTIF_TIRAGE[l.objet]||OBJETS_JUSTIF_TIRAGE.autre; return (
+                          <button key={i} type="button" disabled={!d} title={d?"Ouvrir le document":"Document supprimé"} onClick={()=>d&&(d._src==="pdfFactures"?openPdfFacture(d):openPdf(d))}
+                            style={{background:d?"#e2f2e6":"#fbe9e7",border:`0.5px solid ${d?"#9fd0ad":"#e8b4ab"}`,color:d?"#1a5a30":"#b03a2e",borderRadius:"12px",padding:"2px 9px",fontSize:"11px",cursor:d?"pointer":"default",fontFamily:"inherit"}}>
+                            {o.ic} {o.lbl} : {d?[d.fournisseur,d.nom].filter(Boolean).join(" · "):"supprimé"}
+                          </button>
+                        ); })}
+                        {manquants.map(k=><span key={k} style={{background:"#fbe6d0",color:"#a0520a",border:"0.5px solid #e8c49a",borderRadius:"12px",padding:"2px 9px"}}>⚠ {OBJETS_JUSTIF_TIRAGE[k].lbl} manquant</span>)}
+                        <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 8px",marginLeft:"auto"}} onClick={()=>{ setJustCamp(String(t.date||"").slice(0,4)); setJustTirOuvert(t.id); setTirJustifUp(null); setView("justif_tirage"); window.scrollTo(0,0); }}>Gérer dans Justificatifs →</button>
+                      </div>
+                    );
+                  })()}
                   {t.notes&&<div style={{marginTop:"12px",paddingTop:"10px",borderTop:"0.5px solid #ede5d4",fontSize:"12px",color:"#6a5838",fontStyle:"italic"}}>{t.notes}</div>}
                   <div style={{marginTop:"10px",display:"flex",gap:"8px",justifyContent:"flex-end",borderTop:"0.5px solid #ede5d4",paddingTop:"10px"}}>
                     <button style={{background:"#F0EDE8",color:"#2C3E50",border:"0.5px solid #d4c4a0",borderRadius:"4px",padding:"4px 12px",fontSize:"11px",cursor:"pointer",fontFamily:"monospace"}}
@@ -6644,7 +6687,7 @@ export default function App() {
         {/* -- DÉGUSTATIONS (vue globale) -- */}
         {(view==="justificatifs" || view.startsWith("justif_")) && (()=>{
           const sousPage = view==="justificatifs" ? "justif_vigne" : view;
-          const domPage = {justif_vigne:"vigne", justif_vinif:"vinif", justif_stock:"stock", justif_officiel:"officiel", justif_labo:"labo", justif_autre:"autre"}[sousPage] || "";
+          const domPage = {justif_vigne:"vigne", justif_vinif:"vinif", justif_tirage:"tirage", justif_stock:"stock", justif_officiel:"officiel", justif_labo:"labo", justif_autre:"autre"}[sousPage] || "";
           const auj = new Date().toISOString().slice(0,10);
           const nrm = (x) => String(x||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/\s+/g," ").trim();
           const q = nrm(justRecherche);
@@ -6725,6 +6768,103 @@ export default function App() {
                   <button type="button" onClick={()=>setJustCat("")} style={{background:"none",border:"none",color:D.c,cursor:"pointer",fontSize:"13px",padding:0}} title="Afficher tout le domaine">✕</button>
                 </div>
               )}
+
+              {/* Tirage : une fiche par tirage avec ses factures (bouteilles, capsules, bidules…) */}
+              {sousPage==="justif_tirage"&&(()=>{
+                const tirs = [...tirages].filter(t=>!justCamp || String(t.date||"").slice(0,4)===justCamp).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
+                const proposables = justifs.filter(p=>p._type==="facture"||p._type==="fiche_technique"||p._type==="certificat_bio").sort((a,b)=>(b._date||"").localeCompare(a._date||""));
+                const majTirage = (t, justifsT) => { const maj = {...t, justifs:justifsT}; setTirages(prev=>prev.map(x=>x.id===t.id?maj:x)); saveTirage(maj); };
+                const lier = (t, objet, docId) => { if(!docId) return; majTirage(t, [...(t.justifs||[]).filter(l=>!(l.docId===docId&&l.objet===objet)), {objet, docId}]); };
+                const delier = (t, i) => majTirage(t, (t.justifs||[]).filter((_,j)=>j!==i));
+                const up = tirJustifUp;
+                const validerUp = (t) => {
+                  if(!up?.file) return;
+                  if(!up.fournisseur.trim()) return alert("Indiquez le fournisseur.");
+                  const id = `pdf_${Date.now()}`;
+                  const camp = String((up.dateFacture||t.date||new Date().toISOString()).slice(0,4));
+                  uploadPdf(up.file, camp, up.nom.trim()||up.file.name.replace(/\.pdf$/i,""), up.objet==="oeno"?"oeno_tirages":"matieres_seches",
+                    {id, typeDoc:"facture", fournisseur:up.fournisseur, dateFacture:up.dateFacture||"", produits:OBJETS_JUSTIF_TIRAGE[up.objet]?.lbl||""});
+                  lier(t, up.objet, id);
+                  setTirJustifUp(null);
+                };
+                const nbIncomplets = tirs.filter(t=>objetsRequisTirage(t.typeProduit).some(k=>!(t.justifs||[]).some(l=>l.objet===k))).length;
+                return (
+                  <div style={{marginBottom:"18px"}}>
+                    <div style={{display:"flex",alignItems:"baseline",gap:"10px",marginBottom:"8px",flexWrap:"wrap"}}>
+                      <div style={{fontFamily:"Georgia,serif",fontSize:"16px",color:"#2C3E50"}}>Factures par tirage</div>
+                      <div style={{fontSize:"11px",color:nbIncomplets?"#a0520a":"#1a7a40"}}>{tirs.length} tirage(s){justCamp?` en ${justCamp}`:""} · {nbIncomplets?`${nbIncomplets} incomplet(s)`:"tous complets"}</div>
+                      <div style={{fontSize:"10px",color:"#9a8870",fontStyle:"italic"}}>une même facture peut servir à plusieurs tirages</div>
+                    </div>
+                    {tirs.length===0&&<div style={{...s.card,textAlign:"center",padding:"20px",color:"#9a8870"}}>Aucun tirage{justCamp?` en ${justCamp}`:""}.</div>}
+                    <div style={{display:"grid",gap:"10px"}}>
+                      {tirs.map(t=>{
+                        const liens = t.justifs||[];
+                        const requis = objetsRequisTirage(t.typeProduit);
+                        const manquants = requis.filter(k=>!liens.some(l=>l.objet===k));
+                        const ouvert = justTirOuvert===t.id;
+                        return (
+                          <div key={t.id} style={{...s.card,padding:"10px 14px",borderLeft:`3px solid ${manquants.length?"#e8a040":"#1a7a40"}`}}>
+                            <div style={{display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap",cursor:"pointer"}} onClick={()=>{ setJustTirOuvert(ouvert?null:t.id); setTirJustifUp(null); }}>
+                              <span style={{fontSize:"11px",color:"#9a8870",width:"12px"}}>{ouvert?"▾":"▸"}</span>
+                              <span style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#2C3E50"}}>{t.cuvee}{t.millesime?` ${t.millesime}`:""}</span>
+                              <span style={{fontSize:"11px",color:"#9a8870"}}>{fmt(t.date)}{t.typeProduit&&t.typeProduit!=="champagne"?` · ${({coteaux_blanc:"Coteaux blanc",coteaux_rouge:"Coteaux rouge",ratafia:"Ratafia"})[t.typeProduit]||t.typeProduit}`:""}</span>
+                              <span style={{marginLeft:"auto",display:"flex",gap:"5px",flexWrap:"wrap"}}>
+                                {Object.entries(OBJETS_JUSTIF_TIRAGE).filter(([k])=>requis.includes(k)||liens.some(l=>l.objet===k)).map(([k,o])=>{ const ok=liens.some(l=>l.objet===k); return (
+                                  <span key={k} style={{fontSize:"10px",borderRadius:"10px",padding:"1px 8px",background:ok?"#e2f2e6":"#fbe6d0",color:ok?"#1a7a40":"#a0520a"}}>{ok?"✓":"⚠"} {o.lbl}</span>
+                                ); })}
+                              </span>
+                            </div>
+                            {ouvert&&(
+                              <div style={{display:"grid",gap:"6px",marginTop:"10px"}}>
+                                {Object.entries(OBJETS_JUSTIF_TIRAGE).map(([k,o])=>{
+                                  const ici = liens.map((l,i)=>({...l,i})).filter(l=>l.objet===k);
+                                  const manque = requis.includes(k) && !ici.length;
+                                  return (
+                                    <div key={k} style={{background:"#fffdf7",border:`0.5px solid ${manque?"#e8b04a":"#e2d9c5"}`,borderRadius:"6px",padding:"7px 10px"}}>
+                                      <div style={{display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap"}}>
+                                        <div style={{fontSize:"12px",fontWeight:600,color:"#2C3E50",minWidth:"200px"}}>{o.ic} {o.lbl}{requis.includes(k)&&<span style={{color:"#a0520a"}}> *</span>}</div>
+                                        {ici.map(l=>{ const d=justifs.find(p=>p.id===l.docId); return (
+                                          <span key={l.i} style={{display:"inline-flex",alignItems:"center",gap:"5px",background:"#e2f2e6",border:"0.5px solid #9fd0ad",borderRadius:"12px",padding:"2px 4px 2px 9px",fontSize:"11px",color:"#1a5a30"}}>
+                                            {d ? <span style={{cursor:"pointer",textDecoration:"underline"}} title="Ouvrir" onClick={()=>d._src==="pdfFactures"?openPdfFacture(d):openPdf(d)}>{[d.fournisseur,d.nom].filter(Boolean).join(" · ")}{d._date?` (${fmt(d._date)})`:""}</span>
+                                               : <span style={{color:"#b03a2e"}}>document supprimé</span>}
+                                            <button type="button" title="Retirer le lien (le document reste dans les justificatifs)" onClick={()=>delier(t,l.i)} style={{border:"none",background:"transparent",color:"#b03a2e",cursor:"pointer",fontSize:"12px",padding:"0 3px"}}>✕</button>
+                                          </span>
+                                        ); })}
+                                        {manque&&<span style={{fontSize:"11px",color:"#a0520a"}}>manquant</span>}
+                                        <div style={{marginLeft:"auto",display:"flex",gap:"6px",alignItems:"center"}}>
+                                          <select style={{...s.sel,width:"auto",maxWidth:"280px",fontSize:"11px",padding:"4px 6px"}} value="" onChange={e=>lier(t,k,e.target.value)}>
+                                            <option value="">Lier une facture existante…</option>
+                                            {proposables.filter(p=>!ici.some(l=>l.docId===p.id)).map(p=><option key={p.id} value={p.id}>{[p._date?fmt(p._date):"", p.fournisseur, p.nom].filter(Boolean).join(" · ")}</option>)}
+                                          </select>
+                                          <label style={{...s.ghostSm,cursor:"pointer",fontSize:"11px",whiteSpace:"nowrap"}}>
+                                            {uploadingPdf?"Envoi…":"+ PDF"}
+                                            <input type="file" accept=".pdf" style={{display:"none"}} onChange={e=>{ const file=e.target.files[0]; if(file) setTirJustifUp({tirageId:t.id, objet:k, file, nom:file.name.replace(/\.pdf$/i,""), fournisseur:"", dateFacture:""}); e.target.value=""; }}/>
+                                          </label>
+                                        </div>
+                                      </div>
+                                      {up&&up.tirageId===t.id&&up.objet===k&&(
+                                        <div style={{display:"grid",gridTemplateColumns:"1.4fr 1.2fr 1fr auto auto",gap:"8px",alignItems:"end",marginTop:"8px",paddingTop:"8px",borderTop:"0.5px dashed #e2d9c5"}}>
+                                          <div><span style={s.lbl}>Nom (ex. Facture n°…)</span><input style={s.inp} value={up.nom} onChange={e=>setTirJustifUp(u=>({...u,nom:e.target.value}))}/></div>
+                                          <div><span style={s.lbl}>Fournisseur *</span><input style={s.inp} list="fourn-justif-tirage" placeholder="ex. Verallia, Pelliconi…" value={up.fournisseur} onChange={e=>setTirJustifUp(u=>({...u,fournisseur:e.target.value}))}/></div>
+                                          <div><span style={s.lbl}>Date facture</span><input type="date" style={s.inp} value={up.dateFacture} onChange={e=>setTirJustifUp(u=>({...u,dateFacture:e.target.value}))}/></div>
+                                          <button type="button" style={{...s.btnSm,height:"36px"}} onClick={()=>validerUp(t)}>Enregistrer</button>
+                                          <button type="button" style={{...s.ghostSm,height:"36px"}} onClick={()=>setTirJustifUp(null)}>Annuler</button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <datalist id="fourn-justif-tirage">{fournDispo.map(f=><option key={f} value={f}/>)}</datalist>
+                    <div style={{fontFamily:"Georgia,serif",fontSize:"16px",color:"#2C3E50",margin:"20px 0 8px"}}>Tous les documents du tirage</div>
+                  </div>
+                );
+              })()}
 
               {/* Domaine : documents rangés par type */}
               {domPage&&(liste.length===0
