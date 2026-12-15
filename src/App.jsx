@@ -170,11 +170,11 @@ const MENU_GROUPES = [
   {id:"vendanges",lbl:"Vendanges",       pages:[["vendanges","Vendanges"],["rendement","Rendement"]]},
   {id:"chai",     lbl:"Chai",            pages:[["tonneaux","Chai & Cuverie"],["mouvements","Mouvements"],["assemblage","Assemblage"]]},
   {id:"suivi",    lbl:"Suivi des vins",  pages:[["analyses","Analyses"],["degustations","Dégustation"]]},
-  {id:"tirage",   lbl:"Tirage & Stock",  pages:[["tirages","Tirage"],["stock","Stock"]]},
+  {id:"tirage",   lbl:"Tirage & Stock",  pages:[["tirages","Tirage"],["stock","Stock"],["registre_millesimes","Registre des millésimes"]]},
   {id:"justif",   lbl:"Justificatifs",   pages:[["justif_vigne","🌿 Vigne"],["justif_vinif","🍷 Vinification"],["justif_stock","📦 Stock produits"],["justif_officiel","🏛 Officiel"],["justif_labo","🧪 Laboratoire"],["justif_autre","📁 Divers"],["justif_fournisseurs","🏷 Par fournisseur"],["justif_audit","⚠ À vérifier (audit bio)"]]},
 ];
 const groupeDeVue = (v) => MENU_GROUPES.find(g=>g.pages.some(([x])=>x===(v==="fiche"?"tonneaux":v==="justificatifs"?"justif_vigne":v))) || MENU_GROUPES[0];
-const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche","justificatifs","justif_vigne","justif_vinif","justif_stock","justif_officiel","justif_labo","justif_autre","justif_fournisseurs","justif_audit"];
+const VALID_VIEWS = ["dashboard","parcelles","vigne","vendanges","rendement","tonneaux","mouvements","degustations","analyses","assemblage","tirages","stock","fiche","registre_millesimes","justificatifs","justif_vigne","justif_vinif","justif_stock","justif_officiel","justif_labo","justif_autre","justif_fournisseurs","justif_audit"];
 const getInitialView = () => {
   try {
     const v = new URLSearchParams(window.location.search).get("view");
@@ -1202,7 +1202,12 @@ export default function App() {
   const [showHistSorties,  setShowHistSorties]   = useState(false);
   const [showHistCoiffes,  setShowHistCoiffes]   = useState(true);
   const [coiffesForm,      setCoiffesForm]       = useState({type:"CRD",qte:"",operation:"achat"});
-  const [sortieForm,       setSortieForm]       = useState({lotId:"",date:new Date().toISOString().slice(0,10),qte:"",notes:""});
+  const [sortieForm,       setSortieForm]       = useState({lotId:"",date:new Date().toISOString().slice(0,10),qte:"",notes:"",numDoc:""});
+  // Registre des millésimes
+  const [regDu,   setRegDu]   = useState(`${new Date().getFullYear()}-01-01`);
+  const [regAu,   setRegAu]   = useState(new Date().toISOString().slice(0,10));
+  const [regMill, setRegMill] = useState("");
+  const [regMaison, setRegMaison] = useState(()=>{ try { return localStorage.getItem("registre_maison")||""; } catch(e){ return ""; } });
   const [filterStockStatut,setFilterStockStatut]= useState("");
   const [filterStockFormat, setFilterStockFormat] = useState("");
   const [filterStock15,    setFilterStock15]    = useState("");
@@ -2355,6 +2360,44 @@ export default function App() {
   // Période où l'on déguste le vin de la vendange Y : de ses vendanges jusqu'à la veille des vendanges suivantes
   const periodeVendange = (Y) => ({du:debutVendange(Y), au:veilleDe(debutVendange(parseInt(Y)+1))});
   const vendangeEnCours = () => { const auj=new Date().toISOString().slice(0,10); const a=parseInt(auj.slice(0,4)); return auj>=debutVendange(a) ? a : a-1; };
+  // ===== Registre des millésimes =====
+  // Année de millésime (4 chiffres) d'une valeur : "2018", "Millésime 2018"… ; "" si non millésimé
+  const anneeMillesime = (x) => { const m = String(x||"").match(/\b(19|20)\d{2}\b/g); return m ? m[m.length-1] : ""; };
+  const colonneFormatRegistre = (f) => { const x = String(f||"").toLowerCase(); if(/demi|37[.,]?5/.test(x)) return "demi"; if(x==="75cl"||/^bouteille/.test(x)) return "btl"; if(/magnum/.test(x)) return "mag"; return "autres"; };
+  const LIBELLE_PRODUIT = {champagne:"Champagne", coteaux_blanc:"Coteaux Champenois blanc", coteaux_rouge:"Coteaux Champenois rouge", ratafia:"Ratafia"};
+  // Lignes du registre : entrées = tirages des lots millésimés (lots d'origine, pas les divisions), sorties = sorties de stock
+  const lignesRegistreMillesimes = () => {
+    const vide = () => ({demi:{e:0,s:0}, btl:{e:0,s:0}, mag:{e:0,s:0}, autres:{e:0,s:0}});
+    const parCle = {};
+    stockBouteilles.forEach(l=>{
+      if(String(l.id).startsWith("lot_")) return;   // lot issu d'une division : pas une nouvelle entrée
+      const mill = anneeMillesime(l.millesime); const q = parseInt(l.qteInitiale)||0;
+      if(!mill || !q) return;
+      const cle = "E|"+(l.tirageId||l.id);
+      const col = colonneFormatRegistre(l.format);
+      const r = (parCle[cle] ||= {cle, sens:"E", date:String(l.dateTirage||l.timestamp||"").slice(0,10), nature:"Tirage", numeros:[], autresFmt:[],
+        mentions:[LIBELLE_PRODUIT[l.typeProduit]||"Champagne", l.cuvee].filter(Boolean).join(" · "), mill, q:vide()});
+      r.q[col].e += q;
+      if(l.lot && !r.numeros.includes(l.lot)) r.numeros.push(l.lot);
+      if(col==="autres" && !r.autresFmt.includes(l.format)) r.autresFmt.push(l.format);
+    });
+    clotures.filter(c=>c.type==="sortie").forEach(c=>{
+      const lot = stockBouteilles.find(x=>x.id===c.lotId);
+      const mill = anneeMillesime(c.millesime) || anneeMillesime(lot?.millesime) || ((String(c.cuvee||"").match(/(19|20)\d{2}\s*$/)||[])[0]||"").trim();
+      const q = parseInt(c.qte)||0;
+      if(!mill || !q) return;
+      const col = colonneFormatRegistre(c.format||lot?.format);
+      const nature = c.statut==="Habille Export" ? "Sortie export" : c.statut==="Habille CRD" ? "Sortie (CRD)" : "Sortie";
+      const cuvee = lot?.cuvee || String(c.cuvee||"").replace(/\s*(19|20)\d{2}\s*$/,"");
+      const r = {cle:"S|"+c.id, sens:"S", date:String(c.date||"").slice(0,10), nature, numeros:c.numDoc?[c.numDoc]:[], autresFmt:col==="autres"?[c.format||lot?.format]:[],
+        mentions:[LIBELLE_PRODUIT[c.typeProduit||lot?.typeProduit]||"Champagne", cuvee, c.notes].filter(Boolean).join(" · "), mill, q:vide()};
+      r.q[col].s += q;
+      parCle[r.cle] = r;
+    });
+    return Object.values(parCle).map(r=>({...r, numero:r.numeros.join(", "), mentions: r.autresFmt.length ? `${r.mentions} (${r.autresFmt.filter(Boolean).join(", ")})` : r.mentions}))
+      .sort((a,b)=>a.date.localeCompare(b.date) || (a.sens===b.sens?0:a.sens==="E"?-1:1));
+  };
+
   // Cépage d'un fût d'après son (ses) n° de marc : parcelles de la vendange de ce marc (année = millésime du vin).
   // Sans marc retrouvé dans les vendanges, on garde le cépage enregistré sur le fût.
   const cepageDuFut = (t) => {
@@ -6219,23 +6262,23 @@ export default function App() {
               })()}
 
               {/* Historique sorties */}
-              {clotures.filter(c=>c.type==="sortie").length>0&&(
+              {clotures.filter(c=>c.type==="sortie"&&!c.archivee).length>0&&(
                 <div style={{...s.card,padding:"16px 20px",marginTop:"16px"}}>
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"12px",cursor:"pointer"}} onClick={()=>setShowHistSorties(p=>!p)}>
                     <div style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#2C3E50"}}>Historique des sorties {showHistSorties?"▲":"▼"}</div>
                     <div style={{display:"flex",gap:"6px"}}>
-                      {[...new Set(clotures.filter(c=>c.type==="sortie").map(c=>c.date.slice(0,7)))].sort().map(mois=>(
+                      {[...new Set(clotures.filter(c=>c.type==="sortie"&&!c.archivee).map(c=>c.date.slice(0,7)))].sort().map(mois=>(
                         <button key={mois} style={{...s.ghostSm,fontSize:"10px",color:"#cc2222",borderColor:"#f0b4b4"}}
-                          onClick={()=>{if(window.confirm("Archiver et supprimer toutes les sorties de "+mois+" ?")){
-                            const toDelete = clotures.filter(c=>c.type==="sortie"&&c.date.slice(0,7)===mois);
-                            toDelete.forEach(c=>fbDelete("clotures",c.id));
-                            setClotures(prev=>prev.filter(c=>!(c.type==="sortie"&&c.date.slice(0,7)===mois)));
+                          onClick={()=>{if(window.confirm("Archiver les sorties de "+mois+" ? Elles disparaissent de cet historique mais restent dans le registre des millésimes.")){
+                            const aArch = clotures.filter(c=>c.type==="sortie"&&!c.archivee&&c.date.slice(0,7)===mois).map(c=>({...c, archivee:true}));
+                            aArch.forEach(c=>fbSave("clotures",c.id,c));
+                            setClotures(prev=>prev.map(c=>aArch.find(a=>a.id===c.id)||c));
                           }}}>Archiver {mois}</button>
                       ))}
                     </div>
                   </div>
                   {(()=>{
-                    const sorties = clotures.filter(c=>c.type==="sortie");
+                    const sorties = clotures.filter(c=>c.type==="sortie"&&!c.archivee);
                     const tots = {};
                     sorties.forEach(c=>{
                       const k = (c.statut||"Vente")+"|"+(c.format||"75cl");
@@ -6264,7 +6307,7 @@ export default function App() {
                       </div>
                     );
                   })()}
-                  {showHistSorties&&clotures.filter(c=>c.type==="sortie").sort((a,b)=>b.date.localeCompare(a.date)).map(c=>(
+                  {showHistSorties&&clotures.filter(c=>c.type==="sortie"&&!c.archivee).sort((a,b)=>b.date.localeCompare(a.date)).map(c=>(
                     <div key={c.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:"0.5px solid #ede5d4",fontSize:"12px"}}>
                       <div>
                         <span style={{fontWeight:500,color:"#1a1205"}}>{fmt(c.date)}</span>
@@ -7301,6 +7344,171 @@ export default function App() {
                   </div>
                 )}
               </>)}
+            </div>
+          );
+        })()}
+
+        {view==="registre_millesimes" && (()=>{
+          const COLS = [["demi","Demi-bouteilles"],["btl","Bouteilles"],["mag","Magnums"],["autres","Autres"]];
+          const toutes = lignesRegistreMillesimes();
+          const millesDispo = [...new Set(toutes.map(r=>r.mill))].sort().reverse();
+          const liste = toutes.filter(r=>!regMill || r.mill===regMill);
+          const du = regDu || "0000-00-00", au = regAu || "9999-12-31";
+          const avant = liste.filter(r=>r.date < du);
+          const periode = liste.filter(r=>r.date >= du && r.date <= au);
+          const somme = (rows) => { const t={}; COLS.forEach(([k])=>{ t[k]={e:0,s:0}; rows.forEach(r=>{ t[k].e+=r.q[k].e; t[k].s+=r.q[k].s; }); }); return t; };
+          const report = somme(avant), totP = somme(periode);
+          const totG = {}; COLS.forEach(([k])=>{ totG[k]={e:report[k].e+totP[k].e, s:report[k].s+totP[k].s}; });
+          const n = (v) => v ? v.toLocaleString("fr-FR") : "";
+          const anneeAct = String(new Date().getFullYear());
+          // Contrôle par millésime : stock théorique (entrées - sorties) / stock réel des lots
+          const parMill = millesDispo.filter(m=>!regMill || m===regMill).map(m=>{
+            const rows = toutes.filter(r=>r.mill===m && r.date<=au);
+            const t = somme(rows);
+            const reel = {}; COLS.forEach(([k])=>{ reel[k]=0; });
+            stockBouteilles.filter(l=>anneeMillesime(l.millesime)===m).forEach(l=>{ reel[colonneFormatRegistre(l.format)] += parseInt(l.qteActuelle)||0; });
+            return {m, t, reel};
+          });
+          const cell = {padding:"5px 7px",borderRight:"0.5px solid #e0d4bc",textAlign:"right",fontFamily:"monospace",whiteSpace:"nowrap"};
+          const cellG = {...cell, textAlign:"left", fontFamily:"inherit"};
+          const ligneTotaux = (lbl, t, style={}) => (
+            <tr style={{background:"#F0EDE8",fontWeight:700,...style}}>
+              <td colSpan={5} style={{...cellG,textAlign:"right"}}>{lbl}</td>
+              {COLS.map(([k])=>[<td key={k+"e"} style={cell}>{n(t[k].e)}</td>,<td key={k+"s"} style={cell}>{n(t[k].s)}</td>])}
+            </tr>
+          );
+          const exporterPdfRegistre = async () => {
+            try {
+              const [{jsPDF}, autoTableMod] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+              const atFn = [autoTableMod.default, autoTableMod.autoTable, autoTableMod.default?.default, autoTableMod.default?.autoTable].find(f=>typeof f==="function");
+              const autoTable = atFn || ((doc, opts) => doc.autoTable(opts));
+              const pdf = new jsPDF({orientation:"landscape", unit:"mm", format:"a4"});
+              const W = pdf.internal.pageSize.getWidth();
+              const ent = () => {
+                pdf.setFont("helvetica","bold"); pdf.setFontSize(9); pdf.text(`Maison : ${regMaison||""}`, 14, 12);
+                pdf.setFontSize(14); pdf.text("REGISTRE DES MILLÉSIMES", W/2, 18, {align:"center"});
+                pdf.setFont("helvetica","normal"); pdf.setFontSize(9);
+                pdf.text(`Période du ${fmt(du)} au ${fmt(au)}${regMill?` — millésime ${regMill}`:""}`, W/2, 23, {align:"center"});
+                pdf.text(`le ${fmt(new Date().toISOString().slice(0,10))}`, 14, 28);
+              };
+              // Polices PDF standard : pas d'espace insécable fine ni de point médian
+              const n = (v) => v ? String(v).replace(/\B(?=(\d{3})+(?!\d))/g, " ") : "";
+              const txt = (x) => String(x||"").replace(/ · /g," - ").replace(/[\u202f\u00a0]/g," ");
+              const tot = (lbl, t) => [{content:lbl, colSpan:5, styles:{halign:"right", fontStyle:"bold"}}, ...COLS.flatMap(([k])=>[n(t[k].e), n(t[k].s)].map(v=>({content:v, styles:{fontStyle:"bold"}})))];
+              const body = [
+                [{content:`Report (avant le ${fmt(du)})`, colSpan:5, styles:{fontStyle:"italic"}}, ...COLS.flatMap(([k])=>[n(report[k].e), n(report[k].s)])],
+                ...periode.map(r=>[r.nature, txt(r.numero), fmt(r.date), txt(r.mentions), r.mill, ...COLS.flatMap(([k])=>[n(r.q[k].e), n(r.q[k].s)])]),
+                tot("Total période", totP),
+                tot("Total général", totG),
+              ];
+              ent();
+              autoTable(pdf, {
+                startY: 31, theme:"grid", styles:{fontSize:7.5, cellPadding:1.4, lineColor:[60,60,60], lineWidth:0.15, textColor:[20,20,20]},
+                headStyles:{fillColor:[245,245,245], textColor:[20,20,20], fontStyle:"normal", halign:"center", valign:"middle"},
+                columnStyles:{0:{cellWidth:20},1:{cellWidth:20},2:{cellWidth:18},3:{cellWidth:62},4:{cellWidth:18,halign:"center"},
+                  5:{halign:"right"},6:{halign:"right"},7:{halign:"right"},8:{halign:"right"},9:{halign:"right"},10:{halign:"right"},11:{halign:"right"},12:{halign:"right"}},
+                head:[
+                  [{content:"Référence à la déclaration", colSpan:3}, {content:"Mentions diverses", rowSpan:2}, {content:"Année du millésime", rowSpan:2},
+                   ...COLS.map(([,l])=>({content:l, colSpan:2}))],
+                  ["Nature","Numéro","Date", ...COLS.flatMap(()=>["Entrées","Sorties"])],
+                ],
+                body,
+                margin:{top:31, left:14, right:14},
+                didDrawPage:(d)=>{ if(d.pageNumber>1) ent(); pdf.setFontSize(8); pdf.text(`page n° ${d.pageNumber}`, W-14, 12, {align:"right"}); },
+              });
+              pdf.save(`Registre_millesimes_${du}_${au}${regMill?"_"+regMill:""}.pdf`);
+            } catch(err){ console.error(err); alert("Le PDF n'a pas pu être créé : "+(err?.message||err)); }
+          };
+          const exporterCsvRegistre = () => telechargerCSV(`registre_millesimes_${du}_${au}.csv`, [
+            ["nature","numero","date","mentions","millesime", ...COLS.flatMap(([,l])=>[`${l} entrees`,`${l} sorties`])],
+            ["Report","","","","", ...COLS.flatMap(([k])=>[report[k].e, report[k].s])],
+            ...periode.map(r=>[r.nature, r.numero||"", r.date, r.mentions||"", r.mill, ...COLS.flatMap(([k])=>[r.q[k].e||"", r.q[k].s||""])]),
+            ["Total periode","","","","", ...COLS.flatMap(([k])=>[totP[k].e, totP[k].s])],
+            ["Total general","","","","", ...COLS.flatMap(([k])=>[totG[k].e, totG[k].s])],
+          ]);
+          return (
+            <div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",flexWrap:"wrap",gap:"10px",marginBottom:"14px"}}>
+                <div>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"20px",color:"#2C3E50"}}>📒 Registre des millésimes</div>
+                  <div style={{fontSize:"12px",color:"#7a6840"}}>Entrées au tirage et sorties des vins d'une seule année (modèle CIVC)</div>
+                </div>
+                <div style={{display:"flex",gap:"8px",flexWrap:"wrap",alignItems:"flex-end"}}>
+                  <div><label style={s.lbl}>Maison</label><input style={{...s.inp,width:"190px"}} value={regMaison} placeholder="Nom de la maison" onChange={e=>{ setRegMaison(e.target.value); try{ localStorage.setItem("registre_maison", e.target.value); }catch(err){} }}/></div>
+                  <div><label style={s.lbl}>Du</label><input type="date" style={{...s.inp,width:"150px"}} value={regDu} onChange={e=>setRegDu(e.target.value)}/></div>
+                  <div><label style={s.lbl}>Au</label><input type="date" style={{...s.inp,width:"150px"}} value={regAu} onChange={e=>setRegAu(e.target.value)}/></div>
+                  <div style={{display:"flex",flexDirection:"column",gap:"4px"}}>
+                    <button type="button" style={{...s.ghostSm,fontSize:"10px"}} onClick={()=>{ setRegDu(`${anneeAct}-01-01`); setRegAu(new Date().toISOString().slice(0,10)); }}>Année en cours</button>
+                    <button type="button" style={{...s.ghostSm,fontSize:"10px"}} onClick={()=>{ setRegDu(`${+anneeAct-1}-01-01`); setRegAu(`${+anneeAct-1}-12-31`); }}>Année précédente</button>
+                  </div>
+                  <div><label style={s.lbl}>Millésime</label>
+                    <select style={{...s.sel,width:"auto"}} value={regMill} onChange={e=>setRegMill(e.target.value)}>
+                      <option value="">Tous les millésimes</option>
+                      {millesDispo.map(m=><option key={m} value={m}>{m}</option>)}
+                    </select></div>
+                  <button type="button" style={s.ghost} onClick={exporterCsvRegistre}>CSV</button>
+                  <button type="button" style={s.btn} onClick={exporterPdfRegistre}>⬇ PDF (modèle CIVC)</button>
+                </div>
+              </div>
+
+              <div style={{...s.card,padding:0,overflow:"auto",marginBottom:"16px"}}>
+                <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px",minWidth:"1100px"}}>
+                  <thead style={{background:"#F0EDE8",color:"#5a4a30"}}>
+                    <tr>
+                      <th colSpan={3} style={{...cellG,textAlign:"center",borderBottom:"0.5px solid #d4c4a0"}}>Référence à la déclaration</th>
+                      <th rowSpan={2} style={{...cellG,textAlign:"center"}}>Mentions diverses</th>
+                      <th rowSpan={2} style={{...cellG,textAlign:"center"}}>Année du millésime</th>
+                      {COLS.map(([k,l])=><th key={k} colSpan={2} style={{...cellG,textAlign:"center",borderBottom:"0.5px solid #d4c4a0"}}>{l}</th>)}
+                    </tr>
+                    <tr style={{fontSize:"10px"}}>
+                      {["Nature","Numéro","Date"].map(h=><th key={h} style={{...cellG,textAlign:"center"}}>{h}</th>)}
+                      {COLS.map(([k])=>[<th key={k+"e"} style={{...cellG,textAlign:"center"}}>Entrées</th>,<th key={k+"s"} style={{...cellG,textAlign:"center"}}>Sorties</th>])}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ligneTotaux(`Report (avant le ${fmt(du)})`, report, {fontWeight:400,fontStyle:"italic",background:"#faf7f0"})}
+                    {periode.map((r,i)=>(
+                      <tr key={r.cle} style={{borderTop:"0.5px solid #eee4d0",background:r.sens==="E"?"#fbfdf8":"transparent"}}>
+                        <td style={{...cellG,color:r.sens==="E"?"#1a7a40":"#8a3a2a",fontWeight:600}}>{r.nature}</td>
+                        <td style={cellG}>{r.numero||""}</td>
+                        <td style={cellG}>{fmt(r.date)}</td>
+                        <td style={{...cellG,whiteSpace:"normal",maxWidth:"320px"}}>{r.mentions}</td>
+                        <td style={{...cellG,textAlign:"center",fontFamily:"monospace",fontWeight:600}}>{r.mill}</td>
+                        {COLS.map(([k])=>[<td key={k+"e"} style={{...cell,color:"#1a7a40"}}>{n(r.q[k].e)}</td>,<td key={k+"s"} style={{...cell,color:"#8a3a2a"}}>{n(r.q[k].s)}</td>])}
+                      </tr>
+                    ))}
+                    {periode.length===0&&<tr><td colSpan={13} style={{padding:"18px",textAlign:"center",color:"#9a8870"}}>Aucun mouvement de vin millésimé sur cette période.</td></tr>}
+                    {ligneTotaux("Total période", totP)}
+                    {ligneTotaux("Total général", totG, {background:"#e8dfcc"})}
+                  </tbody>
+                </table>
+              </div>
+
+              {parMill.length>0&&(
+                <div style={s.card}>
+                  <div style={{fontFamily:"Georgia,serif",fontSize:"15px",color:"#2C3E50",marginBottom:"4px"}}>Contrôle par millésime au {fmt(au)}</div>
+                  <div style={{fontSize:"11px",color:"#9a8870",marginBottom:"8px"}}>Stock théorique = entrées − sorties du registre. Stock réel = bouteilles en stock aujourd'hui dans les lots. Un écart vient en général d'une correction de quantité faite sans « sortie » (casse, inventaire…) ou d'un lot saisi sans millésime.</div>
+                  <table style={{width:"100%",borderCollapse:"collapse",fontSize:"12px"}}>
+                    <thead><tr style={{background:"#F0EDE8",color:"#5a4a30"}}>
+                      <th style={cellG}>Millésime</th>
+                      {COLS.map(([k,l])=><th key={k} style={{...cellG,textAlign:"right"}}>{l} : théorique / réel</th>)}
+                    </tr></thead>
+                    <tbody>
+                      {parMill.map(({m,t,reel})=>(
+                        <tr key={m} style={{borderTop:"0.5px solid #eee4d0"}}>
+                          <td style={{...cellG,fontWeight:700,fontFamily:"monospace"}}>{m}</td>
+                          {COLS.map(([k])=>{ const th=t[k].e-t[k].s, ecart=reel[k]-th; return (
+                            <td key={k} style={{...cell,color:ecart&&regAu>=new Date().toISOString().slice(0,10)?"#b03a2e":"#2C3E50"}}>
+                              {th||reel[k] ? `${n(th)||0} / ${n(reel[k])||0}` : ""}
+                              {ecart!==0&&regAu>=new Date().toISOString().slice(0,10)&&<span style={{fontSize:"10px",marginLeft:"4px"}}>({ecart>0?"+":""}{ecart})</span>}
+                            </td>
+                          ); })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           );
         })()}
@@ -11772,8 +11980,12 @@ export default function App() {
                   <div><span style={s.lbl}>Quantite sortie *</span>
                     <input type="number" style={s.inp} placeholder={"max "+sortieForm.qteMax} value={sortieForm.qte} onChange={e=>setSortieForm(f=>({...f,qte:e.target.value}))}/></div>
                 </div>
-                <div><span style={s.lbl}>Notes</span>
-                  <input style={s.inp} placeholder="ex. Vente directe, Restaurant..." value={sortieForm.notes} onChange={e=>setSortieForm(f=>({...f,notes:e.target.value}))}/></div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 2fr",gap:"12px"}}>
+                  <div><span style={s.lbl}>N° de document</span>
+                    <input style={s.inp} placeholder="facture, DAE, DSA…" value={sortieForm.numDoc||""} onChange={e=>setSortieForm(f=>({...f,numDoc:e.target.value}))}/></div>
+                  <div><span style={s.lbl}>Notes</span>
+                    <input style={s.inp} placeholder="ex. Vente directe, Restaurant..." value={sortieForm.notes} onChange={e=>setSortieForm(f=>({...f,notes:e.target.value}))}/></div>
+                </div>
                 <div style={{display:"flex",gap:"8px",justifyContent:"flex-end",borderTop:"0.5px solid #d4c4a0",paddingTop:"14px"}}>
                   <button style={s.ghost} onClick={()=>setShowSortieForm(false)}>Annuler</button>
                   <button style={s.btn} onClick={()=>{
@@ -11795,11 +12007,11 @@ export default function App() {
                     });
                     setStockBouteilles(prev=>prev.map(x=>{const u=updates.find(u=>u.id===x.id);return u||x;}));
                     updates.forEach(u=>fbSave("stockBouteilles",u.id,u));
-                    const sortie = {id:"sortie_"+Date.now(), type:"sortie", lotId:sortieForm.lotId, cuvee:lotSortie.cuvee+" "+lotSortie.millesime, statut:lotSortie.statut, format:lotSortie.format, date:sortieForm.date, qte, notes:sortieForm.notes, timestamp:new Date().toISOString()};
+                    const sortie = {id:"sortie_"+Date.now(), type:"sortie", lotId:sortieForm.lotId, cuvee:lotSortie.cuvee+" "+(lotSortie.millesime||""), millesime:lotSortie.millesime||"", typeProduit:lotSortie.typeProduit||"champagne", statut:lotSortie.statut, format:lotSortie.format, date:sortieForm.date, qte, notes:sortieForm.notes, numDoc:(sortieForm.numDoc||"").trim(), timestamp:new Date().toISOString()};
                     setClotures(prev=>[sortie,...prev]);
                     fbSave("clotures", sortie.id, sortie);
                     setShowSortieForm(false);
-                    setSortieForm({lotId:"",date:new Date().toISOString().slice(0,10),qte:"",notes:""});
+                    setSortieForm({lotId:"",date:new Date().toISOString().slice(0,10),qte:"",notes:"",numDoc:""});
                   }}>Enregistrer la sortie</button>
                 </div>
               </div>
