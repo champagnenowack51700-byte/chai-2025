@@ -2862,9 +2862,10 @@ export default function App() {
     if(!editingFut && tonneaux.find(t=>t.id===futForm.id.trim())) return alert(`Le fût "${futForm.id}" existe déjà.`);
     const vol = +futForm.volume;
     const contenu = futForm.contenuActuel!==""?Math.min(vol,+futForm.contenuActuel):0;
-    let fut = { id:futForm.id.trim(), appellation:futForm.appellation, denomination:futForm.denomination.trim(),
+    // On part de la fiche existante pour ne rien perdre (noms des vins importés, historique, cépage…)
+    let fut = { ...(editingFut||{}), id:futForm.id.trim(), appellation:futForm.appellation, denomination:futForm.denomination.trim(),
       millesime:futForm.millesime?+futForm.millesime:null, volume:vol, tonnelier:futForm.tonnelier,
-      grain:futForm.grain, chauffe:futForm.chauffe, certif:futForm.certif,
+      grain:futForm.grain, chauffe:futForm.chauffe, anneeFut:String(futForm.anneeFut||"").trim(), certif:futForm.certif,
       statut:futForm.statut, contenuActuel:contenu, volumeRI:parseFloat(futForm.volumeRI)||0, marc:futForm.marc||"", commentaire:futForm.commentaire||"" };
     // Si le statut choisi est "vide" (ou si le volume tombe à 0), le fût repart vierge :
     // seules les caractéristiques physiques (numéro, volume, tonnelier, grain, chauffe) sont conservées.
@@ -2898,8 +2899,8 @@ export default function App() {
   const openEditFut = (t) => {
     setFutForm({ id:t.id, appellation:t.appellation||"vins_clairs", denomination:t.denomination,
       millesime:t.millesime||"", volume:t.volume, tonnelier:t.tonnelier||"",
-      grain:t.grain||"", chauffe:t.chauffe||"", certif:t.certif||"BIO",
-      statut:t.statut||"actif", contenuActuel:t.contenuActuel });
+      grain:t.grain||"", chauffe:t.chauffe||"", anneeFut:t.anneeFut||"", certif:t.certif||"BIO",
+      statut:t.statut||"actif", contenuActuel:t.contenuActuel, volumeRI:t.volumeRI||"", marc:t.marc||"", commentaire:t.commentaire||"" });
     setEditingFut(t);
     setShowFutForm(true);
   };
