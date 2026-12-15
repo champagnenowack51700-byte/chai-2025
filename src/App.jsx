@@ -1105,7 +1105,8 @@ const construireDossierAuditBio = async (data, debut, fin, libs, nomDomaine="Cha
   const idsLies = [...new Set(tirs.flatMap(t=>(t.justifs||[]).map(l=>l.docId)))];
   let nJT = 0;
   idsLies.forEach(id=>{ const p = tousDocs.find(x=>x.id===id); if(p && ajouterPdf(d04.folder("Justificatifs_tirages"), "04j", p)) nJT++; });
-  const tirSansJustif = tirs.filter(t=>objetsRequisTirage(t.typeProduit).some(k=>!(t.justifs||[]).some(l=>l.objet===k))).length;
+  const anSuivi = [...new Set((data.tirages||[]).map(t=>String(t.date||"").slice(0,4)).filter(a=>/^\d{4}$/.test(a)))].sort().reverse().slice(0,2);
+  const tirSansJustif = tirs.filter(t=>anSuivi.includes(String(t.date||"").slice(0,4))).filter(t=>objetsRequisTirage(t.typeProduit).some(k=>!(t.justifs||[]).some(l=>l.objet===k))).length;
   if(tirSansJustif>0) alertes.push(`${tirSansJustif} tirage(s) sans toutes leurs factures (bouteilles, capsules / bouchons, bidules).`);
   const nM = ajouterDocsOeno(d04, "oeno_mouvements", "04m");
   sommaire.push(["04 Traçabilité chai","Mouvements de fûts et cuves",mvts.length],["","Assemblages",asms.length],["","Tirages",tirs.length],
@@ -1539,6 +1540,9 @@ export default function App() {
   const [tirageForm, setTirageForm] = useState(TIRAGE_EMPTY);
   const [tirJustifUp, setTirJustifUp] = useState(null);
   const [justTirOuvert, setJustTirOuvert] = useState(null);
+  // Suivi des factures de tirage : seulement les 2 dernières campagnes de tirage (les plus anciennes ne sont pas réclamées)
+  const anneesSuiviJustifTirage = [...new Set(tirages.map(t=>String(t.date||"").slice(0,4)).filter(a=>/^\d{4}$/.test(a)))].sort().reverse().slice(0,2);
+  const suiviJustifTirage = (t) => anneesSuiviJustifTirage.includes(String(t?.date||"").slice(0,4));
   const [campFutId,    setCampFutId]    = useState(null);
   const [campagnes,    setCampagnes]    = useState([]);
   const [campForm,     setCampForm]     = useState({annee:"", denomination:"", millesime:"", notes:""});
@@ -6624,7 +6628,8 @@ export default function App() {
                   )}
                   {(()=>{
                     const liens = (t.justifs||[]);
-                    const manquants = objetsRequisTirage(t.typeProduit).filter(k=>!liens.some(l=>l.objet===k));
+                    const manquants = suiviJustifTirage(t) ? objetsRequisTirage(t.typeProduit).filter(k=>!liens.some(l=>l.objet===k)) : [];
+                    if(!suiviJustifTirage(t) && !liens.length) return null;
                     return (
                       <div style={{marginTop:"10px",paddingTop:"10px",borderTop:"0.5px solid #ede5d4",display:"flex",alignItems:"center",gap:"6px",flexWrap:"wrap",fontSize:"11px"}}>
                         <span style={{color:"#9a8870"}}>📎 Justificatifs :</span>
@@ -6635,7 +6640,7 @@ export default function App() {
                           </button>
                         ); })}
                         {manquants.map(k=><span key={k} style={{background:"#fbe6d0",color:"#a0520a",border:"0.5px solid #e8c49a",borderRadius:"12px",padding:"2px 9px"}}>⚠ {OBJETS_JUSTIF_TIRAGE[k].lbl} manquant</span>)}
-                        <button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 8px",marginLeft:"auto"}} onClick={()=>{ setJustCamp(String(t.date||"").slice(0,4)); setJustTirOuvert(t.id); setTirJustifUp(null); setView("justif_tirage"); window.scrollTo(0,0); }}>Gérer dans Justificatifs →</button>
+                        {suiviJustifTirage(t)&&<button type="button" style={{...s.ghostSm,fontSize:"10px",padding:"2px 8px",marginLeft:"auto"}} onClick={()=>{ setJustCamp(String(t.date||"").slice(0,4)); setJustTirOuvert(t.id); setTirJustifUp(null); setView("justif_tirage"); window.scrollTo(0,0); }}>Gérer dans Justificatifs →</button>}
                       </div>
                     );
                   })()}
@@ -6771,7 +6776,7 @@ export default function App() {
 
               {/* Tirage : une fiche par tirage avec ses factures (bouteilles, capsules, bidules…) */}
               {sousPage==="justif_tirage"&&(()=>{
-                const tirs = [...tirages].filter(t=>!justCamp || String(t.date||"").slice(0,4)===justCamp).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
+                const tirs = [...tirages].filter(t=>suiviJustifTirage(t) && (!justCamp || String(t.date||"").slice(0,4)===justCamp)).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
                 const proposables = justifs.filter(p=>p._type==="facture"||p._type==="fiche_technique"||p._type==="certificat_bio").sort((a,b)=>(b._date||"").localeCompare(a._date||""));
                 const majTirage = (t, justifsT) => { const maj = {...t, justifs:justifsT}; setTirages(prev=>prev.map(x=>x.id===t.id?maj:x)); saveTirage(maj); };
                 const lier = (t, objet, docId) => { if(!docId) return; majTirage(t, [...(t.justifs||[]).filter(l=>!(l.docId===docId&&l.objet===objet)), {objet, docId}]); };
@@ -6793,9 +6798,9 @@ export default function App() {
                     <div style={{display:"flex",alignItems:"baseline",gap:"10px",marginBottom:"8px",flexWrap:"wrap"}}>
                       <div style={{fontFamily:"Georgia,serif",fontSize:"16px",color:"#2C3E50"}}>Factures par tirage</div>
                       <div style={{fontSize:"11px",color:nbIncomplets?"#a0520a":"#1a7a40"}}>{tirs.length} tirage(s){justCamp?` en ${justCamp}`:""} · {nbIncomplets?`${nbIncomplets} incomplet(s)`:"tous complets"}</div>
-                      <div style={{fontSize:"10px",color:"#9a8870",fontStyle:"italic"}}>une même facture peut servir à plusieurs tirages</div>
+                      <div style={{fontSize:"10px",color:"#9a8870",fontStyle:"italic"}}>campagnes {[...anneesSuiviJustifTirage].reverse().join(" et ")} · une même facture peut servir à plusieurs tirages</div>
                     </div>
-                    {tirs.length===0&&<div style={{...s.card,textAlign:"center",padding:"20px",color:"#9a8870"}}>Aucun tirage{justCamp?` en ${justCamp}`:""}.</div>}
+                    {tirs.length===0&&<div style={{...s.card,textAlign:"center",padding:"20px",color:"#9a8870"}}>{justCamp&&!anneesSuiviJustifTirage.includes(justCamp)?`Les factures par tirage sont suivies seulement pour les campagnes ${[...anneesSuiviJustifTirage].reverse().join(" et ")}.`:`Aucun tirage${justCamp?` en ${justCamp}`:""}.`}</div>}
                     <div style={{display:"grid",gap:"10px"}}>
                       {tirs.map(t=>{
                         const liens = t.justifs||[];
