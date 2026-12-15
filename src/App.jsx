@@ -2355,6 +2355,20 @@ export default function App() {
   // Période où l'on déguste le vin de la vendange Y : de ses vendanges jusqu'à la veille des vendanges suivantes
   const periodeVendange = (Y) => ({du:debutVendange(Y), au:veilleDe(debutVendange(parseInt(Y)+1))});
   const vendangeEnCours = () => { const auj=new Date().toISOString().slice(0,10); const a=parseInt(auj.slice(0,4)); return auj>=debutVendange(a) ? a : a-1; };
+  // Cépage d'un fût d'après son (ses) n° de marc : parcelles de la vendange de ce marc (année = millésime du vin).
+  // Sans marc retrouvé dans les vendanges, on garde le cépage enregistré sur le fût.
+  const cepageDuFut = (t) => {
+    if(!t || t.statut==="vide") return "";
+    const marcs = String(t.marc||"").split(/[,;/+]|\s+et\s+|\s+/).map(x=>x.trim()).filter(Boolean);
+    const cepages = [];
+    marcs.forEach(mc=>{
+      const vs = vendanges.filter(v=>String(v.numeroMarc||"").trim()===mc && (!t.millesime || String(v.date||"").slice(0,4)===String(t.millesime)));
+      vs.forEach(v=>{ const ids = v.parcelleIds?.length ? v.parcelleIds : (v.parcelleId ? [v.parcelleId] : []);
+        ids.forEach(id=>{ const c = parcelles.find(pc=>pc.id===id)?.cepage; if(c) String(c).split("+").map(x=>x.trim()).filter(Boolean).forEach(x=>{ if(!cepages.includes(x)) cepages.push(x); }); }); });
+    });
+    return cepages.length ? cepages.join(" + ") : (t.cepage||"");
+  };
+
   const campagnesParFut = React.useMemo(()=>{
     const jour = (d) => String(d||"").slice(0,10);
     const nomContenant = (id) => !id ? "?" : String(id).startsWith("cuve_") ? (cuvesCuverie.find(c=>c.id===String(id).replace("cuve_",""))?.nom||id) : id;
@@ -4382,7 +4396,7 @@ export default function App() {
           {t.statut==="surveillance"&&<div style={{fontSize:"9px",background:"#c47800",color:"#fff",padding:"1px 6px",marginBottom:"3px",borderRadius:"3px",display:"inline-block",fontWeight:600,letterSpacing:"0.05em"}}>SURVEILLANCE</div>}
           <div style={{fontSize:"13px",fontWeight:600,color:"#1a1205",marginBottom:"1px",paddingLeft:"6px"}}>{t.id}</div>
           <div style={{fontSize:"10px",color:"#6a5838",marginBottom:"2px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",paddingLeft:"6px"}}>{t.denomination}</div>
-          {t.cepage&&<div style={{fontSize:"9px",color:"#9a8870",paddingLeft:"6px",marginBottom:"2px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{t.cepage}</div>}
+          {cepageDuFut(t)&&<div style={{fontSize:"9px",color:"#9a8870",paddingLeft:"6px",marginBottom:"2px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{cepageDuFut(t)}</div>}
           {t.certif==="BIO"&&t.statut!=="vide"&&<div style={{paddingLeft:"6px",marginBottom:"4px"}}><span style={{fontSize:"10px",background:"#2d6a00",color:"#fff",borderRadius:"3px",padding:"1px 6px",fontWeight:600}}>🌿 BIO</span></div>}
           {t.marc&&(
             <div style={{paddingLeft:"6px",marginBottom:"4px"}}>
@@ -7810,7 +7824,7 @@ export default function App() {
                         </div>
                       </div>
                     )}
-                    {[["Cepage",selectedT.statut==="vide"?"-":selectedT.cepage||"-"],["N Marc",selectedT.statut==="vide"?"-":selectedT.marc||"-"],["Millesime vin",selectedT.statut==="vide"?"-":selectedT.millesime||"-"],["Certification",selectedT.statut==="vide"?"-":selectedT.certif==="BIO"?"🌿 BIO":selectedT.certif||"-"],["Tonnelier",selectedT.tonnelier||"-"],["Année du fût",selectedT.anneeFut||"-"],["Grain",selectedT.grain||"-"],["Chauffe",selectedT.chauffe||"-"],["Modèle",selectedT.modele||"-"],["Origine",selectedT.origine||"-"],["Capacite",`${selectedT.volume} L`]].map(([k,v])=>(
+                    {[["Cépage (d'après le marc)",cepageDuFut(selectedT)||"-"],["N Marc",selectedT.statut==="vide"?"-":selectedT.marc||"-"],["Millesime vin",selectedT.statut==="vide"?"-":selectedT.millesime||"-"],["Certification",selectedT.statut==="vide"?"-":selectedT.certif==="BIO"?"🌿 BIO":selectedT.certif||"-"],["Tonnelier",selectedT.tonnelier||"-"],["Année du fût",selectedT.anneeFut||"-"],["Grain",selectedT.grain||"-"],["Chauffe",selectedT.chauffe||"-"],["Modèle",selectedT.modele||"-"],["Origine",selectedT.origine||"-"],["Capacite",`${selectedT.volume} L`]].map(([k,v])=>(
                       <div key={k} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:"1px solid #d0c4a0",fontSize:"12px"}}>
                         <span style={{color:"#8a7248"}}>{k}</span><span style={{color:"#1a1205"}}>{v}</span>
                       </div>
